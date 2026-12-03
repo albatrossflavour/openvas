@@ -1,0 +1,76 @@
+---
+# Alerts on the textfile each reconciler run writes on the scanner (openvas::metrics_file). `alias` is the scanner.
+scans:
+  # The agent run stops a stuck task itself, so this fires when that failed or the agent isn't running.
+  GreenboneScanStuck:
+    expr: >-
+      greenbone_task_running_seconds
+      > ignoring(task) group_left greenbone_task_max_duration_seconds
+    for: 15m
+    labels:
+      severity: warning
+      tier: platform
+    annotations:
+      summary: 'Greenbone task {{ $labels.task }} on {{ $labels.alias }} has been running past its limit'
+      description: >-
+        **What is wrong**
+
+        gvmd, the Greenbone manager, has had the task `{{ $labels.task }}` on `{{ $labels.alias }}` busy for longer
+        than `openvas::scan_max_duration` (43200 seconds, 12 hours, by default), and it has been over that for fifteen
+        minutes. The Puppet agent run there stops a stuck task, and restarts gvmd if gvmd refuses, so either that
+        didn't work or the agent isn't running.
+
+        **Risk**
+
+        Until the task is cleared, nodes that join or leave PuppetDB aren't added to or removed from the scans, and the
+        task's hosts get no new report, so anything reading the reports keeps the old findings. The feed and image
+        updates waited for this task until it passed the limit, and no longer do.
+
+        **Severity and why**
+
+        Warning, because the existing reports are still there and only new results are held up. It waits for working
+        hours.
+
+        **When to act**
+
+        Working hours, and before the next weekly scan.
+
+        **What to do**
+
+        1. Cause: the scan really needs longer than the limit. Check this first, because the later steps stop the scan:
+        open the task in the Greenbone web UI on `{{ $labels.alias }}` and look at its progress twice, half an hour
+        apart. A percentage that hasn't moved is stuck, so go to step 2. Fix: if it is moving, raise
+        `openvas::scan_max_duration`, in seconds, in that node's Hiera data and deploy it. An agent run before that
+        stops the scan.
+
+        2. Cause: the agent isn't running. Check: run `sudo puppet agent -t` on `{{ $labels.alias }}`. A healthy run
+        stops the task, and the output of `Exec[greenbone-reconcile]` says so. Fix: a disabled agent prints the reason
+        it was disabled, so settle that and then run `sudo puppet agent --enable`. If the agent service is stopped,
+        start it with `sudo systemctl start puppet`.
+
+        3. Cause: gvmd won't stop the task. Check: the agent run fails at `Exec[greenbone-reconcile]`, or stopping the
+        task in the web UI answers `Internal error stopping task`. Fix: run `sudo docker compose -f
+        /opt/greenbone-community-container/compose.yaml restart gvmd`, using the directory in `openvas::install_dir` if
+        that is set. It can interrupt any other scan that is running. The task then shows as Stopped, and a weekly task
+        runs again at its next scheduled time.
+
+        4. Whatever the cause: once the task has stopped, run `sudo puppet agent -t`. That rewrites the metrics, and
+        the alert clears.
+
+        **Finding the rest**
+
+        `sudo /usr/local/sbin/greenbone-reconcile plan` on the node lists every stuck task and how long it has run, and
+        changes nothing. For the cause, read `sudo docker compose -f /opt/greenbone-community-container/compose.yaml
+        logs gvmd --since 72h`. A line with `invalid input syntax for type real` means the scanner returned a result
+        for a check gvmd doesn't know, and the task will probably stick again on the same host until a feed update
+        brings that check.
+
+        **Escalate**
+
+        If the task sticks again after a gvmd restart, hand whoever runs the scanner the task name and any gvmd log
+        lines with `invalid input syntax for type real`.
+
+        **Known noise**
+
+        If the agent stops, the metrics file can keep its last values, so a task that has since finished still shows
+        here. An agent run rewrites it.

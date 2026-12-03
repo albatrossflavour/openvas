@@ -49,15 +49,13 @@ Set `openvas::metrics_file` to a path in node_exporter's textfile directory, and
 openvas::metrics_file: /var/lib/node_exporter_textfile/greenbone.prom
 ```
 
-The module ships no alert rules. Since the agent run clears a stuck task itself, an alert on these only fires when that hasn't worked, such as gvmd still refusing after a restart, or the agent not running. A rule that fires once a task has been running past the limit for 15 minutes:
+The module ships one alert on these, `GreenboneScanStuck`, as a Puppet Observability plugin. It fires once a task has been running past the limit for 15 minutes. The agent run normally clears a stuck task, so if this fires, either the agent isn't running or gvmd still refused to stop the task after a restart. Declare `openvas::pobs_plugin` on the PE primary, after `class { 'observability': }`, whose settings it reads:
 
-```yaml
-- alert: GreenboneScanStuck
-  expr: >-
-    greenbone_task_running_seconds
-    > ignoring(task) group_left greenbone_task_max_duration_seconds
-  for: 15m
+```puppet
+include openvas::pobs_plugin
 ```
+
+Without Puppet Observability, use the rule in `files/pobs/rules.yaml` in your own Prometheus. The alert's text uses an `alias` label for the scanner's name, so add one in your scrape config or the name is blank.
 
 ## Moving the compose network
 

@@ -10,6 +10,7 @@
 
 * [`openvas`](#openvas): Greenbone Community Edition (OpenVAS) as a docker compose stack, with what
 it scans built from PuppetDB.
+* [`openvas::pobs_plugin`](#openvas--pobs_plugin): The GreenboneScanStuck alert, as a Puppet Observability plugin.
 * [`openvas::target`](#openvas--target): Makes a node ready for credentialed scans from the openvas scanner.
 
 #### Private Classes
@@ -335,6 +336,35 @@ That user's password. Set both or neither: one without the other fails the
 catalogue.
 
 Default value: `undef`
+
+### <a name="openvas--pobs_plugin"></a>`openvas::pobs_plugin`
+
+Declare it on the PE primary, after class observability. It needs the
+observability module, which this module doesn't otherwise depend on. The alert
+reads the metrics `openvas::metrics_file` writes on the scanner, so set that
+there, in the directory its node_exporter reads textfiles from.
+
+#### Examples
+
+##### On the primary
+
+```puppet
+include openvas::pobs_plugin
+```
+
+#### Parameters
+
+The following parameters are available in the `openvas::pobs_plugin` class:
+
+* [`ensure`](#-openvas--pobs_plugin--ensure)
+
+##### <a name="-openvas--pobs_plugin--ensure"></a>`ensure`
+
+Data type: `Enum['present', 'absent']`
+
+`absent` removes the plugin and its alert.
+
+Default value: `'present'`
 
 ### <a name="openvas--target"></a>`openvas::target`
 

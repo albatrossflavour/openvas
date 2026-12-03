@@ -1,0 +1,23 @@
+---
+# promtool cases for files/pobs/rules.yaml, run by spec/unit/pobs_rules_spec.rb.
+rule_files:
+  - rules.yaml
+evaluation_interval: 1m
+tests:
+  # A task busy past the limit fires after fifteen minutes, named, and one inside it stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'greenbone_task_running_seconds{alias="scanner",task="Debian"}'
+        values: '43000+60x60'
+      - series: 'greenbone_task_running_seconds{alias="scanner",task="RedHat"}'
+        values: '600+60x60'
+      - series: 'greenbone_task_max_duration_seconds{alias="scanner"}'
+        values: '43200x60'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: GreenboneScanStuck
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: GreenboneScanStuck
+        exp_alerts:
+          - exp_labels: { severity: warning, tier: platform, alias: scanner, task: Debian }

@@ -7,6 +7,7 @@
 
 - A scan still running `openvas::scan_max_duration` seconds (12 hours by default) after it started is stuck. It no longer holds back the feed and image updates, and the next agent run stops it, restarting gvmd when gvmd refuses. A `new hosts` task cleared that way, or stopped by hand, is no longer started again by the next agent run. See [A scan stuck as running](https://github.com/albatrossflavour/openvas/blob/main/docs/operating.md#a-scan-stuck-as-running)
 - `openvas::metrics_file` has each reconciler run write a node_exporter textfile: `greenbone_task_running`, `greenbone_task_running_seconds`, and `greenbone_task_max_duration_seconds`
+- `openvas::pobs_plugin`, declared on the PE primary, adds a `GreenboneScanStuck` alert to Puppet Observability. It fires when a scan has run past `openvas::scan_max_duration` and the agent run hasn't cleared it. It reads the metrics file, so `openvas::metrics_file` has to be set on the scanner
 
 ## 0.5.0
 
