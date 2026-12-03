@@ -49,7 +49,7 @@ Set `openvas::metrics_file` to a path in node_exporter's textfile directory, and
 openvas::metrics_file: /var/lib/node_exporter_textfile/greenbone.prom
 ```
 
-The module ships one alert on these, `GreenboneScanStuck`, as a Puppet Observability plugin. It fires once a task has been running past the limit for 15 minutes. The agent run normally clears a stuck task, so if this fires, either the agent isn't running or gvmd still refused to stop the task after a restart. Declare `openvas::pobs_plugin` on the PE primary, after `class { 'observability': }`, whose settings it reads:
+The module ships one alert on these, `GreenboneScanStuck`, as a Puppet Observability plugin. It fires once a task has been running past the limit for 45 minutes, which is longer than the agent's default 30 minute interval, because the metrics still show a stuck task until the run after the one that cleared it. The agent run normally clears a stuck task, so if this fires, either the agent isn't running or gvmd still refused to stop the task after a restart. Declare `openvas::pobs_plugin` on the PE primary, after `class { 'observability': }`, whose settings it reads:
 
 ```puppet
 include openvas::pobs_plugin

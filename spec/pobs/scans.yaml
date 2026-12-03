@@ -4,20 +4,34 @@ rule_files:
   - rules.yaml
 evaluation_interval: 1m
 tests:
-  # A task busy past the limit fires after fifteen minutes, named, and one inside it stays quiet.
+  # A task busy past the limit fires after 45 minutes, named, and one inside it stays quiet.
   - interval: 1m
     input_series:
       - series: 'greenbone_task_running_seconds{alias="scanner",task="Debian"}'
-        values: '43000+60x60'
+        values: '43000+60x90'
       - series: 'greenbone_task_running_seconds{alias="scanner",task="RedHat"}'
-        values: '600+60x60'
+        values: '600+60x90'
       - series: 'greenbone_task_max_duration_seconds{alias="scanner"}'
-        values: '43200x60'
+        values: '43200x90'
     alert_rule_test:
-      - eval_time: 15m
+      - eval_time: 45m
         alertname: GreenboneScanStuck
         exp_alerts: []
-      - eval_time: 20m
+      - eval_time: 50m
         alertname: GreenboneScanStuck
         exp_alerts:
           - exp_labels: { severity: warning, tier: platform, alias: scanner, task: Debian }
+  # The agent run that clears a task leaves it reading as stuck until the next run, 30 minutes later.
+  - interval: 1m
+    input_series:
+      - series: 'greenbone_task_running_seconds{alias="scanner",task="Debian"}'
+        values: '43300x31 _x60'
+      - series: 'greenbone_task_max_duration_seconds{alias="scanner"}'
+        values: '43200x90'
+    alert_rule_test:
+      - eval_time: 31m
+        alertname: GreenboneScanStuck
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: GreenboneScanStuck
+        exp_alerts: []

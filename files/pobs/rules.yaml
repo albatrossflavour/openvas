@@ -1,12 +1,14 @@
 ---
 # Alerts on the textfile each reconciler run writes on the scanner (openvas::metrics_file). `alias` is the scanner.
 scans:
-  # The agent run stops a stuck task itself, so this fires when that failed or the agent isn't running.
+  # The agent run stops a stuck task itself, so this fires when that failed or the agent isn't running. That run writes
+  # the metrics before it stops the task, so they read as stuck until the next one, and `for` is longer than the agent's
+  # 30 minutes.
   GreenboneScanStuck:
     expr: >-
       greenbone_task_running_seconds
       > ignoring(task) group_left greenbone_task_max_duration_seconds
-    for: 15m
+    for: 45m
     labels:
       severity: warning
       tier: platform
@@ -16,7 +18,7 @@ scans:
         **What is wrong**
 
         gvmd, the Greenbone manager, has had the task `{{ $labels.task }}` on `{{ $labels.alias }}` busy for longer
-        than `openvas::scan_max_duration` (43200 seconds, 12 hours, by default), and it has been over that for fifteen
+        than `openvas::scan_max_duration` (43200 seconds, 12 hours, by default), and it has been over that for 45
         minutes. The Puppet agent run there stops a stuck task, and restarts gvmd if gvmd refuses, so either that
         didn't work or the agent isn't running.
 
