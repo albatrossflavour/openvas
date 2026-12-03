@@ -1,26 +1,27 @@
-# @summary
-#   Puppet owns what Greenbone scans: one target and one task per OS family,
-#   built from PuppetDB, plus the credentials they log in with and the admin
-#   password it all runs as.
+# Puppet owns what Greenbone scans: one target and one task per OS family,
+# built from PuppetDB, plus the credentials they log in with and the admin
+# password it all runs as.
 #
-#   The desired state is rendered to a root-only JSON file and converged by
-#   reconcile.gmp.py, a gvm-script run inside the gvm-tools container through
-#   /usr/local/sbin/greenbone-reconcile. The exec only fires when the script's
-#   check mode finds gvmd out of step, so a node joining or leaving PuppetDB
-#   reaches the scan scope within one agent run on this host. Nothing changes
-#   while a scan is running; the next run picks it up.
+# The desired state is rendered to a root-only JSON file and converged by
+# reconcile.gmp.py, a gvm-script run inside the gvm-tools container through
+# /usr/local/sbin/greenbone-reconcile. The exec only fires when the script's
+# check mode finds gvmd out of step, so a node joining or leaving PuppetDB
+# reaches the scan scope within one agent run on this host. Nothing changes
+# while a scan is running, other than stopping one that is stuck
+# (`scan_max_duration`); the next run picks it up.
 #
-#   With the schedule and `scan_new_hosts` on, a certname that wasn't in scope
-#   at the last apply also gets a one-off scan of its own, started by that
-#   apply; see reconcile.gmp.py for how it is kept and retired.
+# With the schedule and `scan_new_hosts` on, a certname that wasn't in scope
+# at the last apply also gets a one-off scan of its own, started by that
+# apply; see reconcile.gmp.py for how it is kept and retired.
 #
-#   Targets use "Consider Alive": discovery by ping drops every node whose
-#   firewall drops ICMP, and scanning an explicit list from PuppetDB doesn't
-#   need discovery at all.
+# Targets use "Consider Alive": discovery by ping drops every node whose
+# firewall drops ICMP, and scanning an explicit list from PuppetDB doesn't
+# need discovery at all.
 #
-#   Run `greenbone-reconcile plan` on the host to see what apply would do,
-#   including while a scan is running.
+# Run `greenbone-reconcile plan` on the host to see what apply would do,
+# including while a scan is running.
 #
+# @summary What Greenbone scans, from PuppetDB, and the credentials and admin password it runs as.
 # @api private
 class openvas::scans {
   assert_private()
@@ -48,11 +49,13 @@ class openvas::scans {
     group   => 'root',
     mode    => '0750',
     content => epp('openvas/greenbone-reconcile.epp', {
-      'compose_file' => "${install_dir}/compose.yaml",
-      'gmp_config'   => $gmp_config,
-      'state_file'   => $state_file,
-      'script'       => $script,
-      'ready_marker' => "${install_dir}/.gvmd-ready",
+      'compose_file'      => "${install_dir}/compose.yaml",
+      'gmp_config'        => $gmp_config,
+      'state_file'        => $state_file,
+      'script'            => $script,
+      'ready_marker'      => "${install_dir}/.gvmd-ready",
+      'scan_max_duration' => $openvas::scan_max_duration,
+      'metrics_file'      => $openvas::metrics_file,
     }),
   }
 

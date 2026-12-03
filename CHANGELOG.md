@@ -5,6 +5,9 @@
 - With the schedule on, a node that joins the scan scope is scanned on the scanner's next agent run instead of waiting for its family's weekly run, through a `Puppet: <family> new hosts` task over only the new nodes. It waits while any scan is running, and is deleted once the family's own task has a newer report. `openvas::scan_new_hosts: false` turns it off
 - Each target now lists its certnames in its comment. The first agent run after upgrading adds them to the existing targets in place, so no target is recreated and every task keeps its reports. While a scan is running that waits, like any other change, for the first run after it finishes
 
+- A scan still running `openvas::scan_max_duration` seconds (12 hours by default) after it started is stuck. It no longer holds back the feed and image updates, and the next agent run stops it, restarting gvmd when gvmd refuses. A `new hosts` task cleared that way, or stopped by hand, is no longer started again by the next agent run. See [A scan stuck as running](https://github.com/albatrossflavour/openvas/blob/main/docs/operating.md#a-scan-stuck-as-running)
+- `openvas::metrics_file` has each reconciler run write a node_exporter textfile: `greenbone_task_running`, `greenbone_task_running_seconds`, and `greenbone_task_max_duration_seconds`
+
 ## 0.5.0
 
 - The web UI serves the node's Puppet agent certificate by default (`openvas::web_certificate` and `openvas::web_key`, both defaulting to the agent's PE CA pair), copied into the install directory and mounted into the nginx container in place of the self-signed pair the setup container makes, with nginx restarted when the pair changes. Unset both to keep the self-signed certificate

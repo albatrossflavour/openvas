@@ -4,6 +4,7 @@ import json
 import os
 import re
 import runpy
+from pathlib import Path
 import contextlib
 from types import SimpleNamespace
 
@@ -63,11 +64,17 @@ def state(tmp_path, schedule="Puppet: weekly Debian", hosts=("192.0.2.1",)):
     return str(path)
 
 
-def run(mode, path, gvmd):
+def run(mode, path, gvmd, *extra):
     out = io.StringIO()
+    argv = ["reconcile.gmp.py", mode, path, *extra]
     with contextlib.redirect_stdout(out), pytest.raises(SystemExit) as exc:
-        runpy.run_path(SCRIPT, init_globals={"gmp": gvmd, "args": SimpleNamespace(argv=["reconcile.gmp.py", mode, path])})
+        runpy.run_path(SCRIPT, init_globals={"gmp": gvmd, "args": SimpleNamespace(argv=argv)})
     return exc.value.code, out.getvalue()
+
+
+def said(out):
+    """What the reconciler printed for a person, without the metric lines the wrapper takes."""
+    return "\n".join(line for line in out.splitlines() if not line.startswith("metric: "))
 
 
 @pytest.mark.parametrize("mode", ["check", "apply"])
@@ -163,7 +170,7 @@ def test_schedule_off_is_stable_once_cleared(tmp_path):
 def test_plan_says_when_there_is_nothing_to_do(tmp_path):
     code, out = run("plan", *converged(tmp_path))
     assert code == 0
-    assert out.strip() == "nothing to do"
+    assert said(out) == "nothing to do"
 
 
 def test_schedule_removed_by_hand_is_repointed_in_one_run(tmp_path):
@@ -196,7 +203,7 @@ def test_schedule_removed_by_hand_is_repointed_in_one_run(tmp_path):
 def test_idle_needs_no_state_file(tmp_path):
     code, out = run("idle", str(tmp_path / "missing.json"), FakeGvmd())
     assert code == 0
-    assert out.strip() == "idle"
+    assert said(out) == "idle"
 
 
 def test_idle_reports_a_running_scan(tmp_path):
@@ -412,3 +419,290 @@ def test_a_one_off_is_not_started_while_a_scan_runs(tmp_path):
     assert code == 0
     assert "deferred" in out
     assert gvmd.writes == []
+
+
+# Stuck scans: a task still busy long after its run started holds nothing up.
+
+def ago(hours, offset="+00:00"):
+    """A gvmd time that many hours ago, written with the given offset."""
+    from datetime import datetime, timedelta, timezone
+    sign = -1 if offset.startswith("-") else 1
+    tz = timezone(sign * timedelta(hours=int(offset[1:3]), minutes=int(offset[4:6])))
+    return (datetime.now().astimezone() - timedelta(hours=hours)).astimezone(tz).isoformat(timespec="seconds")
+
+
+def running(name, hours, tid="t9", status="Running", managed=True):
+    comment = f"<comment>{MARKER} sha256=x</comment>" if managed else ""
+    report = f"<current_report><report id='r9'><timestamp>{ago(hours)}</timestamp></report></current_report>" if hours is not None else ""
+    return f"<task id='{tid}'><name>{name}</name>{comment}<status>{status}</status>{report}</task>"
+
+
+def metrics(out):
+    return [line[len("metric: "):] for line in out.splitlines() if line.startswith("metric: ")]
+
+
+def test_idle_does_not_count_a_stuck_scan_as_busy(tmp_path):
+    gvmd = FakeGvmd(tasks=running("Puppet: Debian new hosts", 62))
+    code, out = run("idle", str(tmp_path / "missing.json"), gvmd)
+    assert code == 0, out
+    assert "stuck: Puppet: Debian new hosts" in out
+    assert "\nidle\n" in f"\n{out}"
+
+
+def test_idle_stays_busy_while_another_scan_really_runs(tmp_path):
+    gvmd = FakeGvmd(tasks=running("Puppet: Debian new hosts", 62) + running("Puppet: RedHat", 1, tid="t8"))
+    code, out = run("idle", str(tmp_path / "missing.json"), gvmd)
+    assert code == 3
+    assert "busy: Puppet: RedHat" in out
+    assert "stuck: Puppet: Debian new hosts" in out
+
+
+def test_a_scan_inside_the_limit_is_busy(tmp_path):
+    code, out = run("idle", str(tmp_path / "missing.json"), FakeGvmd(tasks=running("Puppet: Debian", 11)))
+    assert code == 3
+    assert "stuck:" not in out
+
+
+def test_the_limit_comes_from_the_command_line(tmp_path):
+    code, out = run("idle", str(tmp_path / "missing.json"), FakeGvmd(tasks=running("Puppet: Debian", 2)), "3600")
+    assert code == 0
+    assert "stuck: Puppet: Debian" in out
+
+
+def test_a_queued_scan_is_timed_from_when_its_report_was_made(tmp_path):
+    code, out = run("idle", str(tmp_path / "missing.json"), FakeGvmd(tasks=running("Puppet: Debian", 13, status="Requested")))
+    assert code == 0
+    assert "stuck: Puppet: Debian" in out
+
+
+def test_a_busy_task_with_no_current_report_is_busy(tmp_path):
+    code, out = run("idle", str(tmp_path / "missing.json"), FakeGvmd(tasks=running("Puppet: Debian", None)))
+    assert code == 3
+    assert not [m for m in metrics(out) if m.startswith("greenbone_task_running_seconds")]
+
+
+def test_the_start_is_read_with_its_offset(tmp_path):
+    task = running("Puppet: Debian", 0).replace(ago(0), ago(13, "+11:00"))
+    code, _ = run("idle", str(tmp_path / "missing.json"), FakeGvmd(tasks=task))
+    assert code == 0
+
+
+def test_metrics_name_every_task_with_its_status(tmp_path):
+    tasks = running("Puppet: Debian", 2) + "<task id='t1'><name>Puppet: \"x\"</name><status>Done</status></task>"
+    _, out = run("idle", str(tmp_path / "missing.json"), FakeGvmd(tasks=tasks))
+    lines = metrics(out)
+    assert 'greenbone_task_running{task="Puppet: Debian",status="Running"} 1' in lines
+    assert 'greenbone_task_running{task="Puppet: \\"x\\"",status="Done"} 0' in lines
+    seconds = next(m for m in lines if m.startswith('greenbone_task_running_seconds{task="Puppet: Debian"}'))
+    assert 7190 < int(seconds.split()[-1]) < 7210
+    assert "greenbone_task_max_duration_seconds 43200" in lines
+    assert "# TYPE greenbone_task_running gauge" in lines
+    assert not [m for m in lines if m.startswith('greenbone_task_running_seconds{task="Puppet: \\"x')]
+
+
+@pytest.mark.parametrize("mode", ["check", "plan", "apply"])
+def test_every_mode_writes_metrics(tmp_path, mode):
+    _, out = run(mode, state(tmp_path), FakeGvmd(tasks=running("Puppet: RedHat", 2)))
+    assert "greenbone_task_max_duration_seconds 43200" in metrics(out)
+
+
+def test_check_reports_a_stuck_scan_as_work_to_do(tmp_path):
+    path, gvmd = converged(tmp_path)
+    gvmd.tasks += running("Puppet: Debian new hosts", 62)
+    code, out = run("check", path, gvmd)
+    assert code == 3, out
+    assert "stuck: Puppet: Debian new hosts" in out
+    assert "would stop stuck task Puppet: Debian new hosts" in out
+
+
+def test_plan_reports_a_stuck_scan(tmp_path):
+    path, gvmd = converged(tmp_path)
+    gvmd.tasks += running("Puppet: Debian new hosts", 62)
+    code, out = run("plan", path, gvmd)
+    assert code == 0
+    assert "would stop stuck task Puppet: Debian new hosts" in out
+    assert gvmd.writes == []
+
+
+def test_apply_stops_a_stuck_scan_first(tmp_path):
+    members = {"a.example.com": "192.0.2.1", "b.example.com": "192.0.2.2"}
+    gvmd = settled(tmp_path, members, one_off=(["b.example.com"], "", "2026-10-25T10:00:00Z"), status="Running")
+    gvmd.tasks = gvmd.tasks.replace("<status>Running</status>", "<status>Running</status><current_report>"
+                                    f"<report id='r9'><timestamp>{ago(62)}</timestamp></report></current_report>")
+    code, out = run("apply", new_host_state(tmp_path, members), gvmd)
+    assert code == 0, out
+    # Stopped, and not started again by the same run.
+    assert gvmd.writes == ['<stop_task task_id="t2"/>']
+
+
+def test_a_one_off_cleared_as_stuck_is_not_restarted(tmp_path):
+    # Stopping it, or restarting gvmd, leaves it Stopped with no finished report.
+    members = {"a.example.com": "192.0.2.1", "b.example.com": "192.0.2.2"}
+    gvmd = settled(tmp_path, members, one_off=(["b.example.com"], "", "2026-10-25T10:00:00Z"), status="Stopped")
+    code, out = run("check", new_host_state(tmp_path, members), gvmd)
+    assert code == 0, out
+
+
+def test_a_stop_gvmd_refuses_asks_the_wrapper_to_restart_gvmd(tmp_path):
+    path, gvmd = converged(tmp_path)
+    gvmd.tasks += running("Puppet: Debian new hosts", 62)
+    gvmd.fail = "stop_task"
+    code, out = run("apply", path, gvmd)
+    assert code == 4
+    assert "restart gvmd: stop_task failed for Puppet: Debian new hosts" in out
+
+
+def test_a_stuck_scan_waits_while_another_really_runs(tmp_path):
+    path, gvmd = converged(tmp_path)
+    gvmd.tasks += running("Puppet: Debian new hosts", 62) + running("Puppet: RedHat", 1, tid="t8")
+    code, out = run("apply", path, gvmd)
+    assert code == 0
+    assert "deferred: scan in progress (Puppet: RedHat)" in out
+    assert gvmd.writes == []
+
+
+def test_a_stuck_task_puppet_did_not_make_is_left_alone(tmp_path):
+    path, gvmd = converged(tmp_path)
+    gvmd.tasks += running("hand made", 62, managed=False)
+    code, out = run("check", path, gvmd)
+    assert code == 0, out
+    assert "stuck: hand made" in out
+
+
+@pytest.mark.parametrize("extra", [["soon"], ["0"], ["1", "2"]])
+def test_rejects_a_bad_limit(tmp_path, extra):
+    assert run("idle", str(tmp_path / "missing.json"), FakeGvmd(), *extra)[0] == 64
+
+
+# Paths the tests above don't reach: users, credentials, schedule updates, and purge.
+
+def full_state(tmp_path, purge=False):
+    path = state(tmp_path)
+    doc = json.loads(Path(path).read_text())
+    doc["purge"] = purge
+    doc["users"] = [{"name": "reader", "role": "Observer", "password": "p"}]
+    doc["credentials"] = [{"name": "Puppet: SSH openvas", "type": "usk", "login": "openvas", "private_key": "k"},
+                          {"name": "Puppet: SMB openvas", "type": "up", "login": "openvas", "password": "w"}]
+    doc["targets"][0].update(ssh_credential="Puppet: SSH openvas", smb_credential="Puppet: SMB openvas")
+    doc["tasks"][0]["observers"] = ["reader"]
+    Path(path).write_text(json.dumps(doc))
+    return path
+
+
+class Stocked(FakeGvmd):
+    """A gvmd holding objects of every kind, some Puppet's (with stale digests) and some not."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        mine = f"<comment>{MARKER} sha256=stale</comment>"
+        self.extra = {
+            "get_users": f'<user id="u1"><name>reader</name>{mine}</user><user id="u2"><name>gone</name>{mine}</user>',
+            "get_credentials": (f'<credential id="c1"><name>Puppet: SSH openvas</name>{mine}</credential>'
+                                '<credential id="c2"><name>hand</name></credential>'),
+            "get_schedules": (f'<schedule id="s1"><name>Puppet: weekly Debian</name>{mine}</schedule>'
+                              '<schedule id="s2"><name>hand</name></schedule>'),
+            "get_targets": '<target id="x9"><name>hand</name></target>',
+            "get_alerts": '<alert id="a1"><name>mail me</name></alert>',
+            "get_notes": '<note id="n1"><text>a note about something</text></note>',
+            "get_overrides": '<override id="o1"></override>',
+            "get_configs": ('<config id="c0"><name>Base</name><writable>0</writable></config>'
+                            '<config id="c1"><name>Full and fast</name><writable>0</writable></config>'),
+            "get_port_lists": ('<port_list id="p0"><name>All TCP</name><predefined>1</predefined></port_list>'
+                               '<port_list id="p1"><name>All IANA assigned TCP</name><predefined>1</predefined></port_list>'),
+        }
+
+    def send_command(self, xml):
+        verb = re.match(r"<(\w+)", xml).group(1)
+        if 'trash="1"' in xml:
+            return '<r status="200"><task id="tt"/></r>' if verb == "get_tasks" else '<r status="200"/>'
+        if verb in self.extra:
+            return f'<r status="200">{self.extra[verb]}</r>'
+        return super().send_command(xml)
+
+
+def test_users_credentials_and_schedules_are_brought_up_to_date(tmp_path):
+    gvmd = Stocked()
+    code, out = run("apply", full_state(tmp_path), gvmd)
+    assert code == 0, out
+    assert any(w.startswith('<modify_user user_id="u1">') for w in gvmd.writes)
+    assert '<delete_user user_id="u2" inheritor_name="admin"/>' in gvmd.writes
+    assert any(w.startswith('<modify_credential credential_id="c1">') and "<private>k</private>" in w for w in gvmd.writes)
+    assert any(w.startswith("<create_credential>") and "<password>w</password>" in w for w in gvmd.writes)
+    assert any(w.startswith('<modify_schedule schedule_id="s1">') for w in gvmd.writes)
+    target = next(w for w in gvmd.writes if w.startswith("<create_target"))
+    assert '<ssh_credential id="c1"><port>22</port></ssh_credential>' in target
+    assert '<smb_credential id="new-id"/>' in target
+    # Hand-made objects stay with purge off.
+    assert not [w for w in gvmd.writes if '"c2"' in w or '"s2"' in w or '"x9"' in w]
+
+
+def test_a_user_puppet_did_not_make_is_adopted(tmp_path):
+    gvmd = Stocked()
+    gvmd.extra["get_users"] = '<user id="u1"><name>reader</name></user>'
+    _, out = run("plan", full_state(tmp_path), gvmd)
+    assert "would adopt user reader" in out
+
+
+def test_a_new_user_is_created(tmp_path):
+    gvmd = Stocked()
+    gvmd.extra["get_users"] = ""
+    run("apply", full_state(tmp_path), gvmd)
+    assert any(w.startswith("<create_user><name>reader</name>") for w in gvmd.writes)
+
+
+def test_purge_empties_the_trash_and_removes_what_puppet_did_not_make(tmp_path):
+    gvmd = Stocked()
+    code, out = run("apply", full_state(tmp_path, purge=True), gvmd)
+    assert code == 0, out
+    assert "<empty_trashcan/>" in gvmd.writes
+    for gone in ('<delete_credential credential_id="c2" ultimate="1"/>', '<delete_schedule schedule_id="s2" ultimate="1"/>',
+                 '<delete_target target_id="x9" ultimate="1"/>', '<delete_alert alert_id="a1" ultimate="1"/>',
+                 '<delete_note note_id="n1" ultimate="1"/>', '<delete_override override_id="o1" ultimate="1"/>'):
+        assert gone in gvmd.writes
+    assert "delete note a note about something" in out
+    assert "delete override o1" in out
+    # Feed objects stay.
+    assert not [w for w in gvmd.writes if "<delete_config" in w or "<delete_port_list" in w]
+    assert gvmd.writes.index("<empty_trashcan/>") < gvmd.writes.index('<delete_target target_id="x9" ultimate="1"/>')
+
+
+def test_changed_observers_update_the_task(tmp_path):
+    path, gvmd = converged(tmp_path)
+    gvmd.tasks = gvmd.tasks.replace("<schedule id=\"\"/>", "<schedule id=\"\"/><observers>someone</observers>")
+    _, out = run("plan", path, gvmd)
+    assert "would update task Puppet: Debian (observers)" in out
+
+
+def test_a_time_gvmd_could_not_have_written_counts_as_none(tmp_path):
+    members = {"a.example.com": "192.0.2.1", "b.example.com": "192.0.2.2"}
+    gvmd = settled(tmp_path, members, one_off=(["b.example.com"], "", "2026-10-25T10:00:00Z"), status="New")
+    gvmd.tasks = gvmd.tasks.replace("2026-11-01T00:00:00Z", "yesterday")
+    # No reference time, so the family's report supersedes it.
+    run("apply", new_host_state(tmp_path, members), gvmd)
+    assert '<delete_task task_id="t2" ultimate="1"/>' in gvmd.writes
+
+
+def test_a_one_off_is_kept_while_the_family_has_no_report(tmp_path):
+    members = {"a.example.com": "192.0.2.1", "b.example.com": "192.0.2.2"}
+    gvmd = settled(tmp_path, members, one_off=(["b.example.com"], "2026-11-26T10:00:00Z", ""))
+    assert run("check", new_host_state(tmp_path, members), gvmd)[0] == 0
+
+
+def test_a_new_host_after_the_one_off_was_superseded_replaces_it(tmp_path):
+    members = {"a.example.com": "192.0.2.1", "b.example.com": "192.0.2.2"}
+    gvmd = settled(tmp_path, members, one_off=(["b.example.com"], "2026-11-26T10:00:00Z", "2026-11-29T10:00:00Z"))
+    run("apply", new_host_state(tmp_path, dict(members, **{"c.example.com": "192.0.2.3"})), gvmd)
+    order = verbs(gvmd)
+    assert order.index("delete_task") < order.index("create_task")
+    one_off = next(w for w in gvmd.writes if w.startswith("<create_target") and "new hosts" in w)
+    assert "<hosts>192.0.2.3</hosts>" in one_off
+
+
+def test_a_scanner_is_found_among_others(tmp_path):
+    gvmd = FakeGvmd()
+    original = gvmd.send_command
+    gvmd.send_command = lambda xml: ('<r status="200"><scanner id="s0"><name>CVE</name></scanner>'
+                                     '<scanner id="s1"><name>OpenVAS Default</name></scanner></r>'
+                                     if xml.startswith("<get_scanners") else original(xml))
+    run("apply", state(tmp_path), gvmd)
+    assert '<scanner id="s1"/>' in next(w for w in gvmd.writes if w.startswith("<create_task"))

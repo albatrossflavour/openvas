@@ -10,37 +10,13 @@
 
 * [`openvas`](#openvas): Greenbone Community Edition (OpenVAS) as a docker compose stack, with what
 it scans built from PuppetDB.
-
-A bare include installs Docker, brings up the stack, sets an admin password,
-and creates one target and one task per OS family. Nothing is scanned until
-you start a task or set `scan_schedule_enabled`.
 * [`openvas::target`](#openvas--target): Makes a node ready for credentialed scans from the openvas scanner.
 
 #### Private Classes
 
 * `openvas::config`: The compose file. Versioned here so the stack only changes through a module release.
 * `openvas::install`: Docker, the compose plugin, and the install directory.
-* `openvas::scans`: Puppet owns what Greenbone scans: one target and one task per OS family,
-built from PuppetDB, plus the credentials they log in with and the admin
-password it all runs as.
-
-The desired state is rendered to a root-only JSON file and converged by
-reconcile.gmp.py, a gvm-script run inside the gvm-tools container through
-/usr/local/sbin/greenbone-reconcile. The exec only fires when the script's
-check mode finds gvmd out of step, so a node joining or leaving PuppetDB
-reaches the scan scope within one agent run on this host. Nothing changes
-while a scan is running; the next run picks it up.
-
-With the schedule and `scan_new_hosts` on, a certname that wasn't in scope
-at the last apply also gets a one-off scan of its own, started by that
-apply; see reconcile.gmp.py for how it is kept and retired.
-
-Targets use "Consider Alive": discovery by ping drops every node whose
-firewall drops ICMP, and scanning an explicit list from PuppetDB doesn't
-need discovery at all.
-
-Run `greenbone-reconcile plan` on the host to see what apply would do,
-including while a scan is running.
+* `openvas::scans`: What Greenbone scans, from PuppetDB, and the credentials and admin password it runs as.
 * `openvas::service`: Brings the stack up and keeps it up, current, and within its disk.
 
 ### Functions
@@ -50,9 +26,6 @@ including while a scan is running.
 ## Classes
 
 ### <a name="openvas"></a>`openvas`
-
-Greenbone Community Edition (OpenVAS) as a docker compose stack, with what
-it scans built from PuppetDB.
 
 A bare include installs Docker, brings up the stack, sets an admin password,
 and creates one target and one task per OS family. Nothing is scanned until
@@ -95,6 +68,8 @@ The following parameters are available in the `openvas` class:
 * [`scan_purge`](#-openvas--scan_purge)
 * [`scan_schedule_enabled`](#-openvas--scan_schedule_enabled)
 * [`scan_new_hosts`](#-openvas--scan_new_hosts)
+* [`scan_max_duration`](#-openvas--scan_max_duration)
+* [`metrics_file`](#-openvas--metrics_file)
 * [`scan_exclude`](#-openvas--scan_exclude)
 * [`scan_schedule_starts`](#-openvas--scan_schedule_starts)
 * [`scan_default_start`](#-openvas--scan_default_start)
@@ -273,6 +248,31 @@ after it finishes. The task is deleted, with its report, once the family's
 own task has a newer report. Ignored while `scan_schedule_enabled` is false.
 
 Default value: `true`
+
+##### <a name="-openvas--scan_max_duration"></a>`scan_max_duration`
+
+Data type: `Integer[1]`
+
+Seconds after which a scan still running counts as stuck. A stuck task no
+longer holds back the feed and image updates, or anything else that waits
+on `greenbone-reconcile idle`, the next agent run stops it (restarting gvmd
+if gvmd refuses), and a new-hosts task cleared this way isn't started again. The longest family scan on the estate this was
+written for takes under an hour, so the default of 12 hours leaves plenty of
+room. Raise it if a whole family's scan takes longer than that.
+
+Default value: `43200`
+
+##### <a name="-openvas--metrics_file"></a>`metrics_file`
+
+Data type: `Optional[Pattern[/\A\/[\w.\/-]+\z/]]`
+
+If set, each reconciler run writes a node_exporter textfile here, with
+whether each gvmd task is running, for how long, and `scan_max_duration`.
+Point it into the textfile collector's directory. The directory isn't
+created. Letters, digits, dots, dashes, underscores, and slashes only, as it
+ends up in a shell script.
+
+Default value: `undef`
 
 ##### <a name="-openvas--scan_exclude"></a>`scan_exclude`
 

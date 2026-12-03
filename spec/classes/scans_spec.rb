@@ -24,6 +24,19 @@ describe 'openvas' do
       end
       let(:state) { JSON.parse(catalogue.resource('file', "#{dir}/scan-state.json")[:content]) }
 
+      context 'with a scan limit and a metrics file' do
+        let(:params) { { 'scan_max_duration' => 7200, 'metrics_file' => '/var/lib/node_exporter_textfile/greenbone.prom' } }
+
+        it { is_expected.to contain_file('/usr/local/sbin/greenbone-reconcile').with_content(%r{^scan_max_duration=7200$}) }
+        it { is_expected.to contain_file('/usr/local/sbin/greenbone-reconcile').with_content(%r{^metrics_file=/var/lib/node_exporter_textfile/greenbone\.prom$}) }
+      end
+
+      context 'with a metrics file the wrapper could not quote' do
+        let(:params) { { 'metrics_file' => '/var/lib/node exporter/greenbone.prom' } }
+
+        it { is_expected.to compile.and_raise_error(%r{metrics_file}) }
+      end
+
       context 'with a bare include' do
         it { is_expected.to compile.with_all_deps }
         it { is_expected.to contain_exec('greenbone-reconcile').with_command('/usr/local/sbin/greenbone-reconcile apply') }
@@ -34,6 +47,8 @@ describe 'openvas' do
         it { is_expected.to contain_file("#{dir}/scan-state.json").with_mode('0600') }
         it { is_expected.to contain_file("#{dir}/scan-hosts.json").with_mode('0644') }
         it { is_expected.to contain_file("#{dir}/reconcile.gmp.py").with_source('puppet:///modules/openvas/reconcile.gmp.py') }
+        it { is_expected.to contain_file('/usr/local/sbin/greenbone-reconcile').with_content(%r{^scan_max_duration=43200$}) }
+        it { is_expected.to contain_file('/usr/local/sbin/greenbone-reconcile').with_content(%r{^metrics_file=$}) }
 
         it 'keeps the password out of the catalogue' do
           is_expected.to contain_exec('greenbone-admin-password').with('command' => '/usr/local/sbin/greenbone-reconcile set-password',

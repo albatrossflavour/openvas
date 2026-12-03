@@ -4,6 +4,8 @@
   String[1] $state_file,
   String[1] $script,
   String[1] $ready_marker,
+  Integer[1] $scan_max_duration,
+  Optional[String[1]] $metrics_file,
 | -%>
 #!/bin/bash
 # Managed by Puppet (openvas) - do not edit by hand.
@@ -29,6 +31,16 @@
 # be asked it exits 0, because an update that never runs while gvmd is broken
 # would also never deliver the image that fixes it.
 #
+# A scan still busy scan_max_duration seconds after it started is stuck, and
+# doesn't count as running for idle. apply stops it, and when gvmd refuses (the
+# reconciler exits 4) restarts the gvmd container, waits for it to answer, and
+# applies once more. A second refusal fails the run rather than restarting
+# again.
+#
+# Lines the reconciler starts with "metric: " are a node_exporter textfile. With
+# metrics_file set they replace it with one rename, so node_exporter never reads
+# half a file, and a run that printed none leaves the last one alone.
+#
 # --no-deps so this never starts or restarts the stack, and the root-only config
 # and state are copied into the throwaway container for gvm, because gvm-cli and
 # gvm-script refuse to run as root. pipefail so the exit status is the
@@ -45,6 +57,8 @@ gmp_config=<%= $gmp_config %>
 state_file=<%= $state_file %>
 script=<%= $script %>
 ready_marker=<%= $ready_marker %>
+scan_max_duration=<%= $scan_max_duration %>
+metrics_file=<%= $metrics_file %>
 
 # Docker creates a missing bind source as a directory, which would then stop the
 # real file ever being written, so nothing is mounted until it exists.
@@ -110,13 +124,34 @@ if [ "$mode" != idle ]; then
   copy_state='install -o gvm -g gvm -m 0400 /run/secrets/scan-state.json /tmp/scan-state.json'
 fi
 
+route_metrics() {
+  local tmp='' line
+  if [ -n "$metrics_file" ]; then
+    # Beside the file, so the rename is atomic, and not ending .prom, so
+    # node_exporter skips it.
+    tmp="$(mktemp "$metrics_file.XXXXXX" 2>/dev/null)" || { echo "warning: cannot write $metrics_file" >&2; tmp=''; }
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      'metric: '*) [ -z "$tmp" ] || printf '%s\n' "${line#metric: }" >> "$tmp" ;;
+      *) printf '%s\n' "$line" ;;
+    esac
+  done
+  [ -n "$tmp" ] || return 0
+  if [ -s "$tmp" ]; then
+    chmod 0644 "$tmp" && mv -f "$tmp" "$metrics_file"
+  else
+    rm -f "$tmp"
+  fi
+}
+
 run_script() {
   docker compose -f "$compose_file" run --rm --no-deps -T --entrypoint sh \
     "${mounts[@]}" \
     gvm-tools -c "install -o gvm -g gvm -m 0400 /run/secrets/gvm-tools.conf /tmp/gvm-tools.conf \
       && $copy_state \
-      && exec gosu gvm gvm-script --config /tmp/gvm-tools.conf socket --socketpath /run/gvmd/gvmd.sock /opt/reconcile.gmp.py \"\$1\" /tmp/scan-state.json" \
-    sh "$mode" 2>&1 | { grep -v -E '^ ?Container .* (Creating|Created) ?$' || true; }
+      && exec gosu gvm gvm-script --config /tmp/gvm-tools.conf socket --socketpath /run/gvmd/gvmd.sock /opt/reconcile.gmp.py \"\$1\" /tmp/scan-state.json \"\$2\"" \
+    sh "$mode" "$scan_max_duration" 2>&1 | { grep -v -E '^ ?Container .* (Creating|Created) ?$' || true; } | route_metrics
 }
 
 if [ "$mode" = idle ]; then
@@ -124,6 +159,30 @@ if [ "$mode" = idle ]; then
   run_script || rc=$?
   [ "$rc" -eq 3 ] && exit 1
   exit 0
+fi
+
+if [ "$mode" = apply ]; then
+  rc=0
+  run_script || rc=$?
+  [ "$rc" -eq 4 ] || exit "$rc"
+  echo "restarting gvmd to clear a stuck scan"
+  docker compose -f "$compose_file" restart gvmd
+  up=no
+  for attempt in $(seq 1 30); do
+    if try_auth; then up=yes; break; fi
+    sleep 10
+  done
+  if [ "$up" = no ]; then
+    echo "gvmd did not come back within five minutes of restarting it" >&2
+    exit 1
+  fi
+  rc=0
+  run_script || rc=$?
+  if [ "$rc" -eq 4 ]; then
+    echo "a scan is still stuck after restarting gvmd, so not restarting it again" >&2
+    exit 1
+  fi
+  exit "$rc"
 fi
 
 run_script

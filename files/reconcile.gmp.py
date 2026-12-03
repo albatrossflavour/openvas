@@ -5,13 +5,24 @@
 # read-only user, and (with purge on) nothing else.
 #
 # Run by gvm-script, which supplies an authenticated `gmp` and `args`:
-#   gvm-script ... reconcile.gmp.py check|apply|plan|idle /path/to/state.json
+#   gvm-script ... reconcile.gmp.py check|apply|plan|idle /path/to/state.json [MAX_SECONDS]
 #
 # check exits 0 when gvmd already matches (or a scan is running, or the feed is
 # not imported yet, see below) and 3 when apply has work to do; apply exits 0 on
-# success and 1 on failure; both exit 2 when the state holds no hosts.
+# success, 1 on failure, and 4 when gvmd refused to stop a stuck scan and has
+# to be restarted, which only the wrapper outside the container can do; both
+# exit 2 when the state holds no hosts.
 # idle exits 0 when no scan is running and 3 when one is, and reads nothing
 # from the state file; the stack's update timers use it to stay out of a scan.
+#
+# Stuck scans: a task still busy MAX_SECONDS (default 12 hours) after its run
+# started is stuck, such as one whose result gvmd failed to store, which gvmd
+# then leaves Running for good. A stuck task isn't busy: idle lets the update
+# timers run, since it would otherwise block them until someone notices, and
+# check and apply go ahead, with apply stopping it first. A new-hosts task
+# cleared that way is left Stopped rather than started again, because it would
+# most likely stall the same way. Every mode prints the node_exporter metrics
+# as lines starting "metric: " for the wrapper to write.
 # plan prints what apply would do even while a scan runs, changes nothing,
 # and always exits 0. It's for a human, not for Puppet.
 #
@@ -47,7 +58,7 @@
 # so upgrading scans nothing, and so does a first install with no managed
 # tasks at all.
 #
-# Nothing is touched while any task is running or queued: repointing a running
+# Nothing is touched while any task is running or queued, stuck ones aside: repointing a running
 # task is untested, and a purge would delete the task mid-scan. Nothing is
 # touched before the feed import has delivered the scan config, port list, and
 # roles either, which on a new install takes a long time.
@@ -56,12 +67,21 @@ import hashlib
 import json
 import sys
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, timezone
 from xml.sax.saxutils import escape, quoteattr
 
 NEW_HOSTS = " new hosts"
-RESTART = {"New", "Interrupted", "Stopped"}
+# Not Stopped: that is a run someone, or the stuck-scan clearing below, ended on purpose.
+RESTART = {"New", "Interrupted"}
 BUSY = {"Requested", "Queued", "Running", "Stop Requested", "Delete Requested", "Processing"}
+
+
+DEFAULT_MAX_DURATION = 12 * 3600
+UTC = timezone.utc  # noqa: UP017 - datetime.UTC needs Python 3.11
+
+
+class RestartGvmd(Exception):
+    pass
 
 
 def call(xml):
@@ -118,9 +138,54 @@ def last_end(task):
 def when(value):
     """A gvmd time, which carries the GMP user's offset, or None."""
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
     except ValueError:
         return None
+    return parsed.replace(tzinfo=UTC) if parsed and parsed.tzinfo is None else parsed
+
+
+def label(value):
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+
+def survey(tasks, max_duration):
+    """Print the metrics and any stuck task, and return the busy task names and the stuck tasks."""
+    now = datetime.now(UTC)
+    busy, stuck = [], []
+    flags, ages = [], []
+    for t in tasks:
+        name, status = text(t, "name"), text(t, "status")
+        flags.append(f"greenbone_task_running{{task={label(name)},status={label(status)}}} {int(status in BUSY)}")
+        if status not in BUSY:
+            continue
+        # The current report's timestamp, not its scan_start: gvmd stamps the
+        # report when start_task makes it, while scan_start stays empty until
+        # the scanner takes the run, so it would miss a run stuck in Requested.
+        start = when(text(t, "current_report/report/timestamp"))
+        seconds = int((now - start).total_seconds()) if start else 0
+        if start:
+            ages.append(f"greenbone_task_running_seconds{{task={label(name)}}} {seconds}")
+        if seconds > max_duration:
+            stuck.append(t)
+            print(f"stuck: {name} has been {status} for {seconds // 3600} hours, over the {max_duration // 3600}-hour limit")
+        else:
+            busy.append(name)
+    for line in ("# HELP greenbone_task_running 1 while a gvmd task is busy (requested, queued, running, stopping), by status.",
+                 "# TYPE greenbone_task_running gauge", *flags,
+                 "# HELP greenbone_task_running_seconds Seconds since a busy task's current run started.",
+                 "# TYPE greenbone_task_running_seconds gauge", *ages,
+                 "# HELP greenbone_task_max_duration_seconds Run time after which a busy task counts as stuck.",
+                 "# TYPE greenbone_task_max_duration_seconds gauge",
+                 f"greenbone_task_max_duration_seconds {max_duration}"):
+        print(f"metric: {line}")
+    return busy, stuck
+
+
+def stop_stuck(tid, name):
+    try:
+        call(f"<stop_task task_id={quoteattr(tid)}/>")
+    except RuntimeError as exc:
+        raise RestartGvmd(f"stop_task failed for {name} ({exc})") from exc
 
 
 def superseded(one_off, family):
@@ -132,10 +197,9 @@ def superseded(one_off, family):
     return ref is None or family_end > ref
 
 
-def main(mode, state_path):
+def main(mode, state_path, max_duration=DEFAULT_MAX_DURATION):
     if mode == "idle":
-        tasks = call('<get_tasks filter="rows=-1" details="0"/>').findall("task")
-        busy = [text(t, "name") for t in tasks if text(t, "status") in BUSY]
+        busy, _ = survey(call('<get_tasks filter="rows=-1" details="1"/>').findall("task"), max_duration)
         print(f"busy: {', '.join(busy)}" if busy else "idle")
         return 3 if busy else 0
 
@@ -155,7 +219,7 @@ def main(mode, state_path):
         return f"{marker} sha256={d}"
 
     tasks = by_id(call('<get_tasks filter="rows=-1" details="1"/>'), "task")
-    busy = [text(t, "name") for t in tasks.values() if text(t, "status") in BUSY]
+    busy, stuck = survey(tasks.values(), max_duration)
     if busy and mode != "plan":
         print(f"deferred: scan in progress ({', '.join(busy)}); nothing changed")
         return 0
@@ -173,6 +237,14 @@ def main(mode, state_path):
 
     plan = []  # (description, function)
     ids = {"credential": {}, "schedule": {}, "target": {}}
+
+    # Stuck scans are stopped before anything else, so nothing below repoints
+    # or deletes a task gvmd still has as running. Only Puppet's own: a
+    # hand-made one is reported above and left to whoever made it.
+    for e in stuck:
+        if managed(e):
+            plan.append((f"stop stuck task {text(e, 'name')}",
+                         lambda e=e: stop_stuck(e.get("id"), text(e, "name"))))
 
     # Users: same name, modified in place. An existing user of that name that
     # Puppet didn't create is adopted, since the name is what the consumer logs
@@ -480,11 +552,16 @@ def main(mode, state_path):
     return 0
 
 
-if args.argv[1:2] not in (["check"], ["apply"], ["plan"], ["idle"]) or len(args.argv) != 3:  # noqa: F821
-    print("usage: reconcile.gmp.py check|apply|plan|idle STATE_JSON")
+argv = args.argv  # noqa: F821
+if argv[1:2] not in (["check"], ["apply"], ["plan"], ["idle"]) or len(argv) not in (3, 4) \
+        or not (len(argv) == 3 or (argv[3].isdigit() and int(argv[3]) > 0)):
+    print("usage: reconcile.gmp.py check|apply|plan|idle STATE_JSON [MAX_SECONDS]")
     sys.exit(64)
 try:
-    sys.exit(main(args.argv[1], args.argv[2]))  # noqa: F821
+    sys.exit(main(argv[1], argv[2], *(int(a) for a in argv[3:])))
+except RestartGvmd as exc:
+    print(f"restart gvmd: {exc}")
+    sys.exit(4)
 except FeedNotReady as exc:
     print(f"deferred: feed not imported yet ({exc}); nothing changed")
     sys.exit(0)

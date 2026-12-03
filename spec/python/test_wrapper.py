@@ -19,7 +19,14 @@ case "$*" in
     [ "$count" -lt "${STUB_RESET_FAILS:-0}" ] && exit 1
     exit "${STUB_RESET_RC:-0}"
     ;;
-  *gvm-script*) echo "script ran"; exit "${STUB_SCRIPT_RC:-0}" ;;
+  *gvm-script*)
+    echo "script ran"
+    [ -z "${STUB_SCRIPT_OUT:-}" ] || printf '%b' "$STUB_SCRIPT_OUT"
+    runs=$(cat "$STUB_LOG.runs" 2>/dev/null || echo 0)
+    echo $((runs + 1)) > "$STUB_LOG.runs"
+    [ "$runs" -lt "${STUB_STUCK_RUNS:-0}" ] && exit 4
+    exit "${STUB_SCRIPT_RC:-0}"
+    ;;
 esac
 """
 
@@ -36,21 +43,23 @@ def box(tmp_path):
     sleeper.chmod(0o755)
     paths = {"compose_file": tmp_path / "compose.yaml", "gmp_config": tmp_path / "gvm-admin.conf",
              "state_file": tmp_path / "scan-state.json", "script": tmp_path / "reconcile.gmp.py",
-             "ready_marker": tmp_path / ".gvmd-ready"}
+             "ready_marker": tmp_path / ".gvmd-ready", "metrics_file": tmp_path / "greenbone.prom",
+             "scan_max_duration": 43200}
     source = open(TEMPLATE).read()
-    body = re.sub(r"\A<%-.*?-%>\n", "", source, flags=re.S)
-    body = re.sub(r"<%= \$(\w+) %>", lambda m: str(paths[m.group(1)]), body)
     wrapper = tmp_path / "greenbone-reconcile"
-    wrapper.write_text(body)
-    wrapper.chmod(0o750)
     paths["gmp_config"].write_text("[gmp]\nusername = admin\npassword = secret\n")
     paths["state_file"].write_text("{}")
     paths["compose_file"].write_text("name: x\n")
 
     def run(mode, **env):
+        body = re.sub(r"\A<%-.*?-%>\n", "", source, flags=re.S)
+        body = re.sub(r"<%= \$(\w+) %>", lambda m: str(paths[m.group(1)]), body)
+        wrapper.write_text(body)
+        wrapper.chmod(0o750)
         log = tmp_path / "log"
         log.write_text("")
         (tmp_path / "log.resets").unlink(missing_ok=True)
+        (tmp_path / "log.runs").unlink(missing_ok=True)
         result = subprocess.run([str(wrapper), mode], capture_output=True, text=True,
                                 env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB_LOG": str(log),
                                      **{k: str(v) for k, v in env.items()}})
@@ -181,3 +190,77 @@ def test_missing_state_file_changes_nothing(box, mode):
 
 def test_rejects_unknown_mode(box):
     assert box("nonsense").returncode == 64
+
+
+@pytest.mark.parametrize("mode", ["idle", "check", "apply", "plan"])
+def test_the_script_gets_the_scan_limit(box, mode):
+    box.paths["ready_marker"].write_text("")
+    assert f"\0{mode}\x0043200\0" in box(mode).calls
+
+
+def test_metric_lines_go_to_the_metrics_file_not_the_log(box):
+    box.paths["ready_marker"].write_text("")
+    result = box("check", STUB_SCRIPT_OUT="metric: # TYPE a gauge\\nmetric: a 1\\nstuck: x\\n")
+    assert "metric" not in result.stdout
+    assert "stuck: x" in result.stdout
+    assert box.paths["metrics_file"].read_text() == "# TYPE a gauge\na 1\n"
+    assert oct(box.paths["metrics_file"].stat().st_mode & 0o777) == "0o644"
+    assert [p.name for p in box.paths["metrics_file"].parent.glob("greenbone.prom*")] == ["greenbone.prom"]
+
+
+def test_a_run_with_no_metrics_keeps_the_last_file(box):
+    box.paths["ready_marker"].write_text("")
+    box.paths["metrics_file"].write_text("a 1\n")
+    box("check", STUB_SCRIPT_RC=1)
+    assert box.paths["metrics_file"].read_text() == "a 1\n"
+    assert [p.name for p in box.paths["metrics_file"].parent.glob("greenbone.prom*")] == ["greenbone.prom"]
+
+
+def test_without_a_metrics_file_metric_lines_are_dropped(box):
+    box.paths["ready_marker"].write_text("")
+    box.paths["metrics_file"] = ""
+    result = box("idle", STUB_SCRIPT_OUT="metric: a 1\\nidle\\n")
+    assert result.returncode == 0
+    assert "metric" not in result.stdout
+    assert "idle" in result.stdout
+
+
+def test_a_metrics_directory_that_is_missing_warns_and_carries_on(box, tmp_path):
+    box.paths["ready_marker"].write_text("")
+    box.paths["metrics_file"] = tmp_path / "missing" / "greenbone.prom"
+    result = box("check", STUB_SCRIPT_RC=3, STUB_SCRIPT_OUT="metric: a 1\\n")
+    assert result.returncode == 3
+    assert "cannot write" in result.stderr
+
+
+def test_apply_restarts_gvmd_once_when_a_stuck_scan_will_not_stop(box):
+    box.paths["ready_marker"].write_text("")
+    result = box("apply", STUB_STUCK_RUNS=1)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.calls.count("restart\0gvmd\0") == 1
+    assert result.calls.count("gvm-script") == 2
+    assert result.calls.index("restart\0gvmd") < result.calls.rindex("gvm-script")
+
+
+def test_apply_gives_up_when_restarting_gvmd_did_not_clear_it(box):
+    box.paths["ready_marker"].write_text("")
+    result = box("apply", STUB_STUCK_RUNS=5)
+    assert result.returncode == 1
+    assert result.calls.count("restart\0gvmd\0") == 1
+    assert result.calls.count("gvm-script") == 2
+    assert "still stuck" in result.stderr
+
+
+def test_apply_fails_when_gvmd_does_not_come_back(box):
+    box.paths["ready_marker"].write_text("")
+    result = box("apply", STUB_STUCK_RUNS=1, STUB_AUTH_RC=1)
+    assert result.returncode == 1
+    assert result.calls.count("gvm-script") == 1
+    assert "did not come back" in result.stderr
+
+
+@pytest.mark.parametrize("mode", ["check", "idle"])
+def test_only_apply_restarts_gvmd(box, mode):
+    box.paths["ready_marker"].write_text("")
+    result = box(mode, STUB_SCRIPT_RC=4)
+    assert "restart\0gvmd" not in result.calls

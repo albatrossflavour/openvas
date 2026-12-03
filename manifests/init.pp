@@ -1,10 +1,10 @@
+# A bare include installs Docker, brings up the stack, sets an admin password,
+# and creates one target and one task per OS family. Nothing is scanned until
+# you start a task or set `scan_schedule_enabled`.
+#
 # @summary
 #   Greenbone Community Edition (OpenVAS) as a docker compose stack, with what
 #   it scans built from PuppetDB.
-#
-#   A bare include installs Docker, brings up the stack, sets an admin password,
-#   and creates one target and one task per OS family. Nothing is scanned until
-#   you start a task or set `scan_schedule_enabled`.
 #
 # @example Install, with scans started by hand
 #   include openvas
@@ -83,6 +83,19 @@
 #   other change, it waits while a scan is running and starts on the first run
 #   after it finishes. The task is deleted, with its report, once the family's
 #   own task has a newer report. Ignored while `scan_schedule_enabled` is false.
+# @param scan_max_duration
+#   Seconds after which a scan still running counts as stuck. A stuck task no
+#   longer holds back the feed and image updates, or anything else that waits
+#   on `greenbone-reconcile idle`, the next agent run stops it (restarting gvmd
+#   if gvmd refuses), and a new-hosts task cleared this way isn't started again. The longest family scan on the estate this was
+#   written for takes under an hour, so the default of 12 hours leaves plenty of
+#   room. Raise it if a whole family's scan takes longer than that.
+# @param metrics_file
+#   If set, each reconciler run writes a node_exporter textfile here, with
+#   whether each gvmd task is running, for how long, and `scan_max_duration`.
+#   Point it into the textfile collector's directory. The directory isn't
+#   created. Letters, digits, dots, dashes, underscores, and slashes only, as it
+#   ends up in a shell script.
 # @param scan_exclude
 #   Certnames to leave out of the scan scope.
 # @param scan_schedule_starts
@@ -121,6 +134,8 @@ class openvas (
   Boolean                        $scan_purge             = false,
   Boolean                        $scan_schedule_enabled  = false,
   Boolean                        $scan_new_hosts         = true,
+  Integer[1]                     $scan_max_duration      = 43200,
+  Optional[Pattern[/\A\/[\w.\/-]+\z/]] $metrics_file  = undef,
   Array[String[1]]               $scan_exclude           = [],
   Hash[String[1], String[1]]     $scan_schedule_starts   = {}, # from data/common.yaml
   String[1]                      $scan_default_start     = '20260912T220000Z',
