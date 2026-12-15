@@ -14,11 +14,12 @@ class openvas::config {
     group   => 'root',
     mode    => '0644',
     content => epp('openvas/compose.yaml.epp', {
-      'feed_release'     => $openvas::feed_release,
-      'web_bind_address' => $openvas::web_bind_address,
-      'compose_subnet'   => $openvas::compose_subnet,
-      'install_dir'      => $openvas::install_dir,
-      'web_certs'        => $web_certs,
+      'feed_release'         => $openvas::feed_release,
+      'web_bind_address'     => $openvas::web_bind_address,
+      'compose_subnet'       => $openvas::compose_subnet,
+      'install_dir'          => $openvas::install_dir,
+      'web_certs'            => $web_certs,
+      'scanner_memory_limit' => $openvas::scanner_memory_limit,
     }),
   }
 

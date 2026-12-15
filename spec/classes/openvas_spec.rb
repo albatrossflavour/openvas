@@ -52,6 +52,30 @@ describe 'openvas' do
           compose_yaml = YAML.safe_load(catalogue.resource('File', compose)[:content], aliases: true)
           expect(compose_yaml.dig('networks', 'default', 'ipam', 'config')).to eq([{ 'subnet' => '172.29.0.0/24' }])
         end
+
+        it 'leaves the scanner without a memory limit' do
+          compose_yaml = YAML.safe_load(catalogue.resource('File', compose)[:content], aliases: true)
+          expect(compose_yaml.dig('services', 'ospd-openvas', 'deploy')).to eq({ 'restart_policy' => { 'condition' => 'any' } })
+        end
+      end
+
+      context 'with scanner_memory_limit set' do
+        let(:params) { { 'scanner_memory_limit' => '6g' } }
+
+        it 'caps the scanner container and no other' do
+          compose_yaml = YAML.safe_load(catalogue.resource('File', compose)[:content], aliases: true)
+          expect(compose_yaml.dig('services', 'ospd-openvas', 'deploy', 'resources', 'limits', 'memory')).to eq('6g')
+          capped = compose_yaml['services'].select { |_, s| s.dig('deploy', 'resources') }.keys
+          expect(capped).to eq(['ospd-openvas'])
+        end
+      end
+
+      ['6', '6GB', '0g', '6 g'].each do |limit|
+        context "with scanner_memory_limit #{limit}, which Docker would refuse or misread" do
+          let(:params) { { 'scanner_memory_limit' => limit } }
+
+          it { is_expected.to compile.and_raise_error(%r{scanner_memory_limit}) }
+        end
       end
 
       context 'with the compose network moved' do

@@ -57,6 +57,22 @@ include openvas::pobs_plugin
 
 Without Puppet Observability, use the rule in `files/pobs/rules.yaml` in your own Prometheus. The alert's text uses an `alias` label for the scanner's name, so add one in your scrape config or the name is blank.
 
+## Capping the scanner's memory
+
+The ospd-openvas container grows the longer it stays up. On a 16GB scanner it reached 7.7GB resident over about three days, the node ran out of memory during a scan, and the kernel killed the scanner. Any task running at the time goes to Stopped and its hosts miss that scan.
+
+`openvas::scanner_memory_limit` puts a Docker memory limit on that container. The value is a Docker memory string such as `6g` or `6144m`, and unset there's no limit:
+
+```yaml
+openvas::scanner_memory_limit: "6g"
+```
+
+Scans run inside the same container. A fresh one sits under 1GB between scans and was at about 1.2GB while scanning three Windows hosts, so 6g is well clear of a scan on a node that size.
+
+At the limit the kernel kills only the scanner container, and Docker restarts it at its fresh size. The node stays up and the scanner comes back without anyone touching it, but the interrupted task still waits for its next scheduled run.
+
+Setting or changing the limit recreates the container on the next agent run, which interrupts a running scan, so do it when none is running.
+
 ## Moving the compose network
 
 `openvas::compose_subnet` sets the compose network's subnet, `172.29.0.0/24` by default. Changing it, or upgrading to 0.3.0 from a stack whose network Docker picked, rewrites `compose.yaml`, and the next agent run runs `docker compose up -d` straight away. Compose 2.31 or later should then recreate the network, though this hasn't been tested on an existing stack yet. That stops every container (some Compose versions recreate them), which interrupts a running scan, so make the change when no scan is running.

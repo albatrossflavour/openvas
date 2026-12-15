@@ -1,4 +1,4 @@
-<%- | String $feed_release, String $web_bind_address, String $compose_subnet, String $install_dir, Boolean $web_certs | -%>
+<%- | String $feed_release, String $web_bind_address, String $compose_subnet, String $install_dir, Boolean $web_certs, Optional[String] $scanner_memory_limit = undef | -%>
 # Managed by Puppet (openvas) - do not edit by hand.
 # Adapted from the Greenbone Community Containers compose file, Copyright Greenbone
 # AG, https://github.com/greenbone/docs, CC-BY-SA-4.0. This file is under the same
@@ -300,6 +300,13 @@ services:
     deploy:
       restart_policy:
         condition: any
+<% if $scanner_memory_limit { -%>
+      # Differs from upstream: ospd-openvas grows the longer it stays up, and
+      # uncapped it takes the host's memory and the kernel picks what dies.
+      resources:
+        limits:
+          memory: <%= $scanner_memory_limit %>
+<% } -%>
     hostname: ospd-openvas.local
     cap_add:
       - NET_ADMIN # for capturing packages in promiscuous mode

@@ -76,6 +76,7 @@ The following parameters are available in the `openvas` class:
 * [`scan_default_start`](#-openvas--scan_default_start)
 * [`scan_max_hosts`](#-openvas--scan_max_hosts)
 * [`scan_max_checks`](#-openvas--scan_max_checks)
+* [`scanner_memory_limit`](#-openvas--scanner_memory_limit)
 * [`scan_observer_user`](#-openvas--scan_observer_user)
 * [`scan_observer_password`](#-openvas--scan_observer_password)
 
@@ -318,6 +319,19 @@ Data type: `Integer[1]`
 Tests run concurrently per host.
 
 Default value: `4`
+
+##### <a name="-openvas--scanner_memory_limit"></a>`scanner_memory_limit`
+
+Data type: `Optional[Pattern[/\A[1-9][0-9]*[bkmg]\z/]]`
+
+Memory limit for the ospd-openvas container, as Docker writes it (`6g`,
+`4096m`). Scans run inside that container, so leave room for one. At the
+limit the kernel kills the scanner, Docker restarts it, and a running scan
+shows as Stopped until its next scheduled run, while the rest of the node
+carries on. Unset, there is no limit. Changing it recreates the container,
+which interrupts a running scan.
+
+Default value: `undef`
 
 ##### <a name="-openvas--scan_observer_user"></a>`scan_observer_user`
 

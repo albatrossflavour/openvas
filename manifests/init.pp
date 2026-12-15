@@ -110,6 +110,13 @@
 #   Hosts scanned concurrently per task.
 # @param scan_max_checks
 #   Tests run concurrently per host.
+# @param scanner_memory_limit
+#   Memory limit for the ospd-openvas container, as Docker writes it (`6g`,
+#   `4096m`). Scans run inside that container, so leave room for one. At the
+#   limit the kernel kills the scanner, Docker restarts it, and a running scan
+#   shows as Stopped until its next scheduled run, while the rest of the node
+#   carries on. Unset, there is no limit. Changing it recreates the container,
+#   which interrupts a running scan.
 # @param scan_observer_user
 #   Optional read-only gvmd user, for anything that pulls reports. It is created
 #   with the Observer role and can see the managed tasks and their reports only.
@@ -141,6 +148,7 @@ class openvas (
   String[1]                      $scan_default_start     = '20260912T220000Z',
   Integer[1]                     $scan_max_hosts         = 20,
   Integer[1]                     $scan_max_checks        = 4,
+  Optional[Pattern[/\A[1-9][0-9]*[bkmg]\z/]] $scanner_memory_limit = undef,
   Optional[String[1]]            $scan_observer_user     = undef,
   Optional[Sensitive[String[1]]] $scan_observer_password = undef,
 ) {
