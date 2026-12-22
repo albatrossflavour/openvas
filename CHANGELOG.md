@@ -11,6 +11,7 @@
 - With the schedule on, the scanner's next agent run starts a scan again if gvmd left it Stopped or Interrupted, which is what gvmd does when it loses the scanner mid-scan. Its hosts no longer wait a week for the next scheduled run. It only does that once, and `openvas::scan_retry: false` turns it off. See [A scan that lost its scanner](https://github.com/albatrossflavour/openvas/blob/main/docs/operating.md#a-scan-that-lost-its-scanner)
 - An Interrupted `new hosts` task with no finished report was started again on every agent run. It's now started again once, like any other lost scan
 - `openvas::pobs_plugin` adds a second alert, `GreenboneScanUnfinished`, for a task whose last run has been Stopped or Interrupted for 45 minutes
+- The metrics file now has `greenbone_nvt_feed_timestamp_seconds`, the build time of the NVT feed the scanner has loaded and of the one gvmd has stored. `openvas::pobs_plugin` adds a third alert, `GreenboneFeedNotSynced`, for when the two have differed for three hours, because the scans lost here followed days of gvmd failing to copy the feed from the scanner
 - `openvas::scanner_memory_limit` puts a Docker memory limit on the ospd-openvas container, such as `6g`. The scanner grows the longer it stays up, and without a limit it can take the node's memory and stop a running scan. Unset, nothing changes. Setting it recreates the container, which interrupts a running scan. See [Capping the scanner's memory](https://github.com/albatrossflavour/openvas/blob/main/docs/operating.md#capping-the-scanners-memory)
 
 ## 0.5.0

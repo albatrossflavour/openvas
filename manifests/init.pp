@@ -101,7 +101,8 @@
 #   room. Raise it if a whole family's scan takes longer than that.
 # @param metrics_file
 #   If set, each reconciler run writes a node_exporter textfile here, with
-#   whether each gvmd task is running, for how long, and `scan_max_duration`.
+#   whether each gvmd task is running, for how long, `scan_max_duration`, and
+#   the NVT feed version the scanner has loaded and the one gvmd has stored.
 #   Point it into the textfile collector's directory. The directory isn't
 #   created. Letters, digits, dots, dashes, underscores, and slashes only, as it
 #   ends up in a shell script.

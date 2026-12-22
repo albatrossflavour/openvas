@@ -37,6 +37,9 @@
 # applies once more. A second refusal fails the run rather than restarting
 # again.
 #
+# GMP doesn't report the NVT feed version gvmd has stored, so each run reads it from gvmd's database for the
+# reconciler to print beside the scanner's. A failed read leaves that metric out, and none stored reads as 0.
+#
 # Lines the reconciler starts with "metric: " are a node_exporter textfile. With
 # metrics_file set they replace it with one rename, so node_exporter never reads
 # half a file, and a run that printed none leaves the last one alone.
@@ -146,12 +149,16 @@ route_metrics() {
 }
 
 run_script() {
+  local gvmd_feed
+  gvmd_feed="$(timeout 30 docker compose -f "$compose_file" exec -T -u gvmd gvmd \
+    psql -d gvmd -Atc "SELECT coalesce((SELECT value FROM meta WHERE name = 'nvts_feed_version'), '0')" 2>/dev/null)" || gvmd_feed=''
+  [[ "$gvmd_feed" =~ ^[0-9]+$ ]] || gvmd_feed=unknown
   docker compose -f "$compose_file" run --rm --no-deps -T --entrypoint sh \
     "${mounts[@]}" \
     gvm-tools -c "install -o gvm -g gvm -m 0400 /run/secrets/gvm-tools.conf /tmp/gvm-tools.conf \
       && $copy_state \
-      && exec gosu gvm gvm-script --config /tmp/gvm-tools.conf socket --socketpath /run/gvmd/gvmd.sock /opt/reconcile.gmp.py \"\$1\" /tmp/scan-state.json \"\$2\"" \
-    sh "$mode" "$scan_max_duration" 2>&1 | { grep -v -E '^ ?Container .* (Creating|Created) ?$' || true; } | route_metrics
+      && exec gosu gvm gvm-script --config /tmp/gvm-tools.conf socket --socketpath /run/gvmd/gvmd.sock /opt/reconcile.gmp.py \"\$1\" /tmp/scan-state.json \"\$2\" \"\$3\"" \
+    sh "$mode" "$scan_max_duration" "$gvmd_feed" 2>&1 | { grep -v -E '^ ?Container .* (Creating|Created) ?$' || true; } | route_metrics
 }
 
 if [ "$mode" = idle ]; then

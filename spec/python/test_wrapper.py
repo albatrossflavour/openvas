@@ -12,6 +12,7 @@ STUB = """#!/bin/bash
 printf '%s\\0' "$@" >> "$STUB_LOG"
 printf '\\n' >> "$STUB_LOG"
 case "$*" in
+  *psql*) printf '%b' "${STUB_FEED:-}"; exit "${STUB_FEED_RC:-0}" ;;
   *gvm-cli*) exit "${STUB_AUTH_RC:-0}" ;;
   *--new-password=*)
     count=$(cat "$STUB_LOG.resets" 2>/dev/null || echo 0)
@@ -196,6 +197,23 @@ def test_rejects_unknown_mode(box):
 def test_the_script_gets_the_scan_limit(box, mode):
     box.paths["ready_marker"].write_text("")
     assert f"\0{mode}\x0043200\0" in box(mode).calls
+
+
+@pytest.mark.parametrize("mode", ["check", "apply", "plan", "idle"])
+def test_the_script_gets_the_feed_version_gvmd_has_stored(box, mode):
+    box.paths["ready_marker"].write_text("")
+    result = box(mode, STUB_FEED="202612181546\\n")
+    assert "\0-u\0gvmd\0gvmd\0psql\0" in result.calls
+    assert f"\0{mode}\x0043200\x00202612181546\0" in result.calls
+
+
+@pytest.mark.parametrize("env", [{}, {"STUB_FEED": "202612181546\\n", "STUB_FEED_RC": 1},
+                                 {"STUB_FEED": "psql: error: connection refused\\n"}])
+def test_a_stored_feed_version_that_cannot_be_read_is_passed_as_unknown(box, env):
+    box.paths["ready_marker"].write_text("")
+    result = box("check", **env)
+    assert result.returncode == 0
+    assert "\0check\x0043200\0unknown\0" in result.calls
 
 
 def test_metric_lines_go_to_the_metrics_file_not_the_log(box):

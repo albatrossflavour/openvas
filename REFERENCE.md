@@ -10,7 +10,7 @@
 
 * [`openvas`](#openvas): Greenbone Community Edition (OpenVAS) as a docker compose stack, with what
 it scans built from PuppetDB.
-* [`openvas::pobs_plugin`](#openvas--pobs_plugin): The GreenboneScanStuck and GreenboneScanUnfinished alerts, as a Puppet Observability plugin.
+* [`openvas::pobs_plugin`](#openvas--pobs_plugin): The GreenboneScanStuck, GreenboneScanUnfinished, and GreenboneFeedNotSynced alerts, as a Puppet Observability plugin.
 * [`openvas::target`](#openvas--target): Makes a node ready for credentialed scans from the openvas scanner.
 
 #### Private Classes
@@ -285,7 +285,8 @@ Default value: `43200`
 Data type: `Optional[Pattern[/\A\/[\w.\/-]+\z/]]`
 
 If set, each reconciler run writes a node_exporter textfile here, with
-whether each gvmd task is running, for how long, and `scan_max_duration`.
+whether each gvmd task is running, for how long, `scan_max_duration`, and
+the NVT feed version the scanner has loaded and the one gvmd has stored.
 Point it into the textfile collector's directory. The directory isn't
 created. Letters, digits, dots, dashes, underscores, and slashes only, as it
 ends up in a shell script.

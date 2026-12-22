@@ -5,7 +5,7 @@
 # read-only user, and (with purge on) nothing else.
 #
 # Run by gvm-script, which supplies an authenticated `gmp` and `args`:
-#   gvm-script ... reconcile.gmp.py check|apply|plan|idle /path/to/state.json [MAX_SECONDS]
+#   gvm-script ... reconcile.gmp.py check|apply|plan|idle /path/to/state.json [MAX_SECONDS [GVMD_FEED]]
 #
 # check exits 0 when gvmd already matches (or a scan is running, or the feed is
 # not imported yet, see below) and 3 when apply has work to do; apply exits 0 on
@@ -31,6 +31,9 @@
 # cleared as stuck stays stopped, and so does a task that has now failed twice
 # running. gvmd records a run stopped by hand the same way, so that one is
 # started again too.
+#
+# Feed: GMP reports only the NVT feed version the scanner has loaded, so the wrapper passes the one
+# gvmd has stored as GVMD_FEED, and every mode prints both as a metric.
 # plan prints what apply would do even while a scan runs, changes nothing,
 # and always exits 0. It's for a human, not for Puppet.
 #
@@ -84,6 +87,7 @@ BUSY = {"Requested", "Queued", "Running", "Stop Requested", "Delete Requested", 
 
 
 DEFAULT_MAX_DURATION = 12 * 3600
+surveyed = False
 UTC = timezone.utc  # noqa: UP017 - datetime.UTC needs Python 3.11
 
 
@@ -157,6 +161,8 @@ def label(value):
 
 def survey(tasks, max_duration):
     """Print the metrics and any stuck task, and return the busy task names and the stuck tasks."""
+    global surveyed
+    surveyed = True
     now = datetime.now(UTC)
     busy, stuck = [], []
     flags, ages = [], []
@@ -186,6 +192,32 @@ def survey(tasks, max_duration):
                  f"greenbone_task_max_duration_seconds {max_duration}"):
         print(f"metric: {line}")
     return busy, stuck
+
+
+def feed_time(version):
+    """A feed version, which is its build time as YYYYMMDDhhmm, in seconds since the epoch, or None."""
+    # gvmd stores 0 while it rebuilds its copy, and the wrapper passes 0 when gvmd has stored nothing yet.
+    if version == "0":
+        return 0
+    stamp = version[:12]
+    try:
+        return int(datetime.strptime(stamp, "%Y%m%d%H%M").replace(tzinfo=UTC).timestamp()) if len(stamp) == 12 else None
+    except ValueError:
+        return None
+
+
+def feed_metrics(stored):
+    """Print the NVT feed's build time as the scanner has it loaded and as gvmd has it stored."""
+    try:
+        loaded = text(call('<get_feeds type="NVT"/>'), "feed/version")
+    except Exception:  # noqa: BLE001 - gvm-tools raises its own errors when gvmd is slow to answer
+        loaded = ""
+    times = {"scanner": feed_time(loaded), "gvmd": feed_time(stored)}
+    name = "greenbone_nvt_feed_timestamp_seconds"
+    for line in (f"# HELP {name} Build time of the NVT feed the scanner has loaded and of the one gvmd has stored, 0 for none.",
+                 f"# TYPE {name} gauge",
+                 *(f'{name}{{component="{c}"}} {t}' for c, t in times.items() if t is not None)):
+        print(f"metric: {line}")
 
 
 def stop_stuck(tid, name):
@@ -585,19 +617,27 @@ def main(mode, state_path, max_duration=DEFAULT_MAX_DURATION):
     return 0
 
 
+def run(mode, state_path, *limit):
+    try:
+        return main(mode, state_path, *limit)
+    except RestartGvmd as exc:
+        print(f"restart gvmd: {exc}")
+        return 4
+    except FeedNotReady as exc:
+        print(f"deferred: feed not imported yet ({exc}); nothing changed")
+        return 0
+    except RuntimeError as exc:
+        print(f"error: {exc}")
+        return 1
+
+
 argv = args.argv  # noqa: F821
-if argv[1:2] not in (["check"], ["apply"], ["plan"], ["idle"]) or len(argv) not in (3, 4) \
+if argv[1:2] not in (["check"], ["apply"], ["plan"], ["idle"]) or len(argv) not in (3, 4, 5) \
         or not (len(argv) == 3 or (argv[3].isdigit() and int(argv[3]) > 0)):
-    print("usage: reconcile.gmp.py check|apply|plan|idle STATE_JSON [MAX_SECONDS]")
+    print("usage: reconcile.gmp.py check|apply|plan|idle STATE_JSON [MAX_SECONDS [GVMD_FEED]]")
     sys.exit(64)
-try:
-    sys.exit(main(argv[1], argv[2], *(int(a) for a in argv[3:])))
-except RestartGvmd as exc:
-    print(f"restart gvmd: {exc}")
-    sys.exit(4)
-except FeedNotReady as exc:
-    print(f"deferred: feed not imported yet ({exc}); nothing changed")
-    sys.exit(0)
-except RuntimeError as exc:
-    print(f"error: {exc}")
-    sys.exit(1)
+code = run(argv[1], argv[2], *(int(a) for a in argv[3:4]))
+# Last, as gvmd asks the scanner and may be slow, and only beside the task metrics, as the wrapper replaces the file.
+if surveyed:
+    feed_metrics("".join(argv[4:5]))
+sys.exit(code)

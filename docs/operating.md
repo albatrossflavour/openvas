@@ -61,14 +61,17 @@ Set `openvas::metrics_file` to a path in node_exporter's textfile directory, and
 | `greenbone_task_running` | `task`, `status` | 1 while the task is requested, queued, running, or stopping, else 0 |
 | `greenbone_task_running_seconds` | `task` | Seconds since a busy task's current run started. Busy tasks only |
 | `greenbone_task_max_duration_seconds` | | `openvas::scan_max_duration` |
+| `greenbone_nvt_feed_timestamp_seconds` | `component` | Build time of the NVT feed the `scanner` has loaded and of the one `gvmd` has stored, as seconds since the epoch. 0 for gvmd when it has none stored |
 
 ```yaml
 openvas::metrics_file: /var/lib/node_exporter_textfile/greenbone.prom
 ```
 
-The module ships two alerts on these as a Puppet Observability plugin. `GreenboneScanStuck` fires once a task has been running past the limit for 45 minutes, which is longer than the agent's default 30 minute interval, because the metrics still show a stuck task until the run after the one that cleared it. The agent run normally clears a stuck task, so if this fires, either the agent isn't running or gvmd still refused to stop the task after a restart.
+The module ships three alerts on these as a Puppet Observability plugin. `GreenboneScanStuck` fires once a task has been running past the limit for 45 minutes, which is longer than the agent's default 30 minute interval, because the metrics still show a stuck task until the run after the one that cleared it. The agent run normally clears a stuck task, so if this fires, either the agent isn't running or gvmd still refused to stop the task after a restart.
 
 `GreenboneScanUnfinished` fires once a task's last run has been Stopped or Interrupted for 45 minutes. By then the agent run has had its one go at starting it again, so the task stays that way until someone starts it or its schedule comes round.
+
+`GreenboneFeedNotSynced` fires once gvmd has spent three hours with a different NVT feed stored from the one its scanner has loaded. gvmd copies each new feed from the scanner within minutes, so if they still differ after three hours, the copy is most likely failing. On gvmd 26.46.0 it failed about 60 times an hour here, and the scanner's memory grew for as long as it did. The kernel killed the scanner mid-scan two Saturdays running, the first of them three days after gvmd fell behind. GMP only reports the scanner's version, so the reconciler's wrapper reads gvmd's from the `meta` table in its database.
 
 Declare `openvas::pobs_plugin` on the PE primary, after `class { 'observability': }`, whose settings it reads:
 

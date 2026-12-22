@@ -67,3 +67,29 @@ tests:
       - eval_time: 80m
         alertname: GreenboneScanUnfinished
         exp_alerts: []
+  # gvmd on an older feed than its scanner fires after three hours, and the daily copy a run later doesn't.
+  - interval: 1m
+    input_series:
+      - series: 'greenbone_nvt_feed_timestamp_seconds{alias="behind",component="scanner"}'
+        values: '1797832320x200'
+      - series: 'greenbone_nvt_feed_timestamp_seconds{alias="behind",component="gvmd"}'
+        values: '1797608760x200'
+      - series: 'greenbone_nvt_feed_timestamp_seconds{alias="daily",component="scanner"}'
+        values: '1797608760x10 1797832320x190'
+      - series: 'greenbone_nvt_feed_timestamp_seconds{alias="daily",component="gvmd"}'
+        values: '1797608760x40 1797832320x160'
+      - series: 'greenbone_nvt_feed_timestamp_seconds{alias="empty",component="scanner"}'
+        values: '1797832320x200'
+      - series: 'greenbone_nvt_feed_timestamp_seconds{alias="empty",component="gvmd"}'
+        values: '0x200'
+      - series: 'greenbone_nvt_feed_timestamp_seconds{alias="unread",component="scanner"}'
+        values: '1797832320x200'
+    alert_rule_test:
+      - eval_time: 179m
+        alertname: GreenboneFeedNotSynced
+        exp_alerts: []
+      - eval_time: 181m
+        alertname: GreenboneFeedNotSynced
+        exp_alerts:
+          - exp_labels: { severity: warning, tier: platform, alias: behind }
+          - exp_labels: { severity: warning, tier: platform, alias: empty }

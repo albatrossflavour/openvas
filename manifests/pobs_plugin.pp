@@ -1,4 +1,4 @@
-# @summary The GreenboneScanStuck and GreenboneScanUnfinished alerts, as a Puppet Observability plugin.
+# @summary The GreenboneScanStuck, GreenboneScanUnfinished, and GreenboneFeedNotSynced alerts, as a Puppet Observability plugin.
 #
 # Declare it on the PE primary, after class observability. It needs the
 # observability module, which this module doesn't otherwise depend on. The alerts

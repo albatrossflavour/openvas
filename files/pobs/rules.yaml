@@ -153,3 +153,78 @@ scans:
         A `new hosts` task stopped as stuck stays Stopped until its family's next weekly scan replaces it, so it shows
         here for up to a week. If the agent stops, the metrics file can keep its last values, so a task that has since
         run still shows here. An agent run rewrites it.
+
+  # gvmd copies a new feed within minutes of the scanner loading it, so three hours apart means the copy is failing.
+  GreenboneFeedNotSynced:
+    expr: >-
+      greenbone_nvt_feed_timestamp_seconds{component="scanner"}
+      != ignoring(component) greenbone_nvt_feed_timestamp_seconds{component="gvmd"}
+    for: 3h
+    labels:
+      severity: warning
+      tier: platform
+    annotations:
+      summary: 'gvmd on {{ $labels.alias }} has not copied the feed its scanner has loaded'
+      description: >-
+        **What is wrong**
+
+        gvmd (the Greenbone manager) on `{{ $labels.alias }}` has been on a different NVT feed from its scanner for
+        three hours. gvmd copies the scanner's checks (NVTs) into its own database every time the scanner loads a new
+        feed, and that normally takes a few minutes. So either the copy is failing, gvmd isn't trying it, or it's a
+        full copy that hasn't finished.
+
+        **Risk**
+
+        Scans still run, but with the checks gvmd last copied, so findings from newer checks are missing. On gvmd
+        26.46.0 we also saw the scanner's memory grow for as long as the copy kept failing, until the kernel killed it
+        mid-scan and the hosts in that scan got no report (`GreenboneScanUnfinished`).
+
+        **Severity and why**
+
+        Warning, because the existing reports are still there and scans keep running. If a scan does lose the scanner,
+        `GreenboneScanUnfinished` reports it.
+
+        **When to act**
+
+        Working hours, and before the next weekly scan, which is Saturday by default.
+
+        **What to do**
+
+        The commands below use the default `/opt/greenbone-community-container`. If `openvas::install_dir` is set, use
+        that directory.
+
+        1. Cause: gvmd gives up waiting for the scanner to send the checks. Check: on `{{ $labels.alias }}`, `sudo
+        docker compose -f /opt/greenbone-community-container/compose.yaml logs gvmd --since 24h | grep -c 'failed to
+        get VTs'` comes back in the hundreds or more, and `sudo docker compose -f
+        /opt/greenbone-community-container/compose.yaml exec -T -u gvmd gvmd gvmd --version` shows a version before
+        26.47.0. Fix: `sudo systemctl start greenbone-image-update.service` pulls the current images. From 26.47.0
+        gvmd waits 900 seconds for the scanner, up from 32.
+
+        2. Cause: the scanner is down or restarting when gvmd asks. Check: `sudo docker compose -f
+        /opt/greenbone-community-container/compose.yaml ps ospd-openvas` shows it restarting or only just up, and
+        `sudo journalctl -t kernel --since '24 hours ago' | grep 'Killed process'` names `ospd-openvas`. Fix: raise
+        `openvas::scanner_memory_limit` or give the node more memory.
+
+        3. Cause: gvmd is still copying. A first install has the whole feed to copy, and some gvmd upgrades redo the
+        lot. Check: `sudo docker compose -f /opt/greenbone-community-container/compose.yaml logs gvmd --since 6h |
+        grep 'Updating VTs in database'` has no line ending `done` yet. Fix: none. The alert clears on the agent run
+        after that line appears.
+
+        **Finding the rest**
+
+        The file in `openvas::metrics_file` on the node has both build times as
+        `greenbone_nvt_feed_timestamp_seconds`, and the gvmd one is 0 when gvmd has nothing stored. gvmd's log names
+        both versions each time it starts a copy, in a line starting `OSP service has different VT status`. `sudo
+        /usr/local/sbin/greenbone-reconcile plan` rewrites the metrics and changes nothing in gvmd.
+
+        **Escalate**
+
+        If `failed to get VTs` keeps appearing on gvmd 26.47.0 or later, raise it with Greenbone at
+        https://github.com/greenbone/gvmd/issues, with those log lines and the output of `sudo docker stats
+        --no-stream`.
+
+        **Known noise**
+
+        If a first install takes over three hours to copy the whole feed, this fires, then clears on the agent run
+        after the copy finishes. If the agent stops, the metrics file keeps its last values, so the alert keeps firing
+        for a feed gvmd has since copied. An agent run rewrites it.

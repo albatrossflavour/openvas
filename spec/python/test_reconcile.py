@@ -17,8 +17,9 @@ MARKER = "managed-by=puppet"
 class FakeGvmd:
     """Answers GMP from canned lists and records every write."""
 
-    def __init__(self, config=True, tasks="", schedules="", fail=None, targets="", reports=""):
+    def __init__(self, config=True, tasks="", schedules="", fail=None, targets="", reports="", feed=""):
         self.config = config
+        self.feed = feed
         self.tasks = tasks
         self.reports = reports
         self.targets = targets
@@ -33,6 +34,7 @@ class FakeGvmd:
         reads = {
             "get_tasks": self.tasks,
             "get_reports": self.reports,
+            "get_feeds": f"<feed><type>NVT</type><version>{self.feed}</version></feed>",
             "get_targets": self.targets,
             "get_schedules": self.schedules,
             "get_scanners": '<scanner id="s1"><name>OpenVAS Default</name></scanner>',
@@ -508,6 +510,54 @@ def test_every_mode_writes_metrics(tmp_path, mode):
     assert "greenbone_task_max_duration_seconds 43200" in metrics(out)
 
 
+def feed_lines(out):
+    return [m for m in metrics(out) if m.startswith("greenbone_nvt_feed_timestamp_seconds")]
+
+
+@pytest.mark.parametrize("mode", ["check", "plan", "apply", "idle"])
+def test_every_mode_writes_both_feed_versions_as_times(tmp_path, mode):
+    _, out = run(mode, state(tmp_path), FakeGvmd(feed="202612210552"), "43200", "202612181546")
+    assert feed_lines(out) == ['greenbone_nvt_feed_timestamp_seconds{component="scanner"} 1797832320',
+                               'greenbone_nvt_feed_timestamp_seconds{component="gvmd"} 1797608760']
+    assert "# TYPE greenbone_nvt_feed_timestamp_seconds gauge" in metrics(out)
+
+
+@pytest.mark.parametrize("stored", ["unknown", "", "2026122105"])
+def test_a_stored_version_that_was_not_read_leaves_only_the_scanner(tmp_path, stored):
+    _, out = run("check", state(tmp_path), FakeGvmd(feed="20261221055212"), "43200", stored)
+    assert feed_lines(out) == ['greenbone_nvt_feed_timestamp_seconds{component="scanner"} 1797832320']
+
+
+def test_a_gvmd_with_nothing_stored_reads_as_zero(tmp_path):
+    _, out = run("check", state(tmp_path), FakeGvmd(feed="202612210552"), "43200", "0")
+    assert feed_lines(out)[1] == 'greenbone_nvt_feed_timestamp_seconds{component="gvmd"} 0'
+
+
+def test_no_stored_version_passed_leaves_only_the_scanner(tmp_path):
+    _, out = run("check", state(tmp_path), FakeGvmd(feed="202612210552"))
+    assert feed_lines(out) == ['greenbone_nvt_feed_timestamp_seconds{component="scanner"} 1797832320']
+
+
+@pytest.mark.parametrize("gvmd", [FakeGvmd(fail="get_feeds"), FakeGvmd()])
+def test_a_scanner_that_cannot_answer_changes_nothing_else(tmp_path, gvmd):
+    code, out = run("idle", str(tmp_path / "missing.json"), gvmd, "43200", "202612181546")
+    assert code == 0
+    assert "idle" in said(out)
+    assert feed_lines(out) == ['greenbone_nvt_feed_timestamp_seconds{component="gvmd"} 1797608760']
+
+
+def test_a_run_that_printed_no_task_metrics_prints_no_feed_ones(tmp_path):
+    code, out = run("check", state(tmp_path), FakeGvmd(fail="get_tasks", feed="202612210552"), "43200", "202612181546")
+    assert code == 1
+    assert metrics(out) == []
+
+
+def test_a_run_that_failed_after_the_task_metrics_still_prints_the_feed(tmp_path):
+    code, out = run("check", state(tmp_path), FakeGvmd(fail="get_targets", feed="202612210552"), "43200", "202612181546")
+    assert code == 1
+    assert len(feed_lines(out)) == 2
+
+
 def test_check_reports_a_stuck_scan_as_work_to_do(tmp_path):
     path, gvmd = converged(tmp_path)
     gvmd.tasks += running("Puppet: Debian new hosts", 62)
@@ -665,7 +715,7 @@ def test_a_lost_run_waits_while_another_scan_runs(tmp_path):
     assert gvmd.writes == []
 
 
-@pytest.mark.parametrize("extra", [["soon"], ["0"], ["1", "2"]])
+@pytest.mark.parametrize("extra", [["soon"], ["0"], ["1", "2", "3"]])
 def test_rejects_a_bad_limit(tmp_path, extra):
     assert run("idle", str(tmp_path / "missing.json"), FakeGvmd(), *extra)[0] == 64
 
