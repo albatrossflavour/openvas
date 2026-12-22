@@ -35,3 +35,35 @@ tests:
       - eval_time: 60m
         alertname: GreenboneScanStuck
         exp_alerts: []
+  # A task whose run ended early fires after 45 minutes, named with how it ended, and a finished one stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'greenbone_task_running{alias="scanner",task="RedHat",status="Stopped"}'
+        values: '0x90'
+      - series: 'greenbone_task_running{alias="scanner",task="Windows",status="Interrupted"}'
+        values: '0x90'
+      - series: 'greenbone_task_running{alias="scanner",task="Debian",status="Done"}'
+        values: '0x90'
+    alert_rule_test:
+      - eval_time: 44m
+        alertname: GreenboneScanUnfinished
+        exp_alerts: []
+      - eval_time: 46m
+        alertname: GreenboneScanUnfinished
+        exp_alerts:
+          - exp_labels: { severity: warning, tier: platform, alias: scanner, task: RedHat, status: Stopped }
+          - exp_labels: { severity: warning, tier: platform, alias: scanner, task: Windows, status: Interrupted }
+  # The agent run that starts a lost scan again leaves it reading as Stopped until the next run, 30 minutes later.
+  - interval: 1m
+    input_series:
+      - series: 'greenbone_task_running{alias="scanner",task="RedHat",status="Stopped"}'
+        values: '0x31 _x60'
+      - series: 'greenbone_task_running{alias="scanner",task="RedHat",status="Running"}'
+        values: '_x31 1x60'
+    alert_rule_test:
+      - eval_time: 31m
+        alertname: GreenboneScanUnfinished
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: GreenboneScanUnfinished
+        exp_alerts: []

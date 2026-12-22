@@ -10,7 +10,7 @@
 
 * [`openvas`](#openvas): Greenbone Community Edition (OpenVAS) as a docker compose stack, with what
 it scans built from PuppetDB.
-* [`openvas::pobs_plugin`](#openvas--pobs_plugin): The GreenboneScanStuck alert, as a Puppet Observability plugin.
+* [`openvas::pobs_plugin`](#openvas--pobs_plugin): The GreenboneScanStuck and GreenboneScanUnfinished alerts, as a Puppet Observability plugin.
 * [`openvas::target`](#openvas--target): Makes a node ready for credentialed scans from the openvas scanner.
 
 #### Private Classes
@@ -69,6 +69,7 @@ The following parameters are available in the `openvas` class:
 * [`scan_purge`](#-openvas--scan_purge)
 * [`scan_schedule_enabled`](#-openvas--scan_schedule_enabled)
 * [`scan_new_hosts`](#-openvas--scan_new_hosts)
+* [`scan_retry`](#-openvas--scan_retry)
 * [`scan_max_duration`](#-openvas--scan_max_duration)
 * [`metrics_file`](#-openvas--metrics_file)
 * [`scan_exclude`](#-openvas--scan_exclude)
@@ -251,6 +252,21 @@ own task has a newer report. Ignored while `scan_schedule_enabled` is false.
 
 Default value: `true`
 
+##### <a name="-openvas--scan_retry"></a>`scan_retry`
+
+Data type: `Boolean`
+
+Start a scan again when its run ended without finishing. gvmd leaves a task
+Stopped or Interrupted when it loses the scanner mid-scan, and nothing runs
+it again until its next scheduled time, which for a weekly scan is a week
+away. The next agent run starts it again. It only does that once. If the
+run before that didn't finish either, the task is left alone, and so is one
+stopped for running past `scan_max_duration`. gvmd records a scan stopped by
+hand the same way, so that one is started again too, and it stays stopped
+if it's stopped again. Ignored while `scan_schedule_enabled` is false.
+
+Default value: `true`
+
 ##### <a name="-openvas--scan_max_duration"></a>`scan_max_duration`
 
 Data type: `Integer[1]`
@@ -258,7 +274,7 @@ Data type: `Integer[1]`
 Seconds after which a scan still running counts as stuck. A stuck task no
 longer holds back the feed and image updates, or anything else that waits
 on `greenbone-reconcile idle`, the next agent run stops it (restarting gvmd
-if gvmd refuses), and a new-hosts task cleared this way isn't started again. The longest family scan on the estate this was
+if gvmd refuses), and a task cleared this way isn't started again. The longest family scan on the estate this was
 written for takes under an hour, so the default of 12 hours leaves plenty of
 room. Raise it if a whole family's scan takes longer than that.
 
@@ -354,8 +370,8 @@ Default value: `undef`
 ### <a name="openvas--pobs_plugin"></a>`openvas::pobs_plugin`
 
 Declare it on the PE primary, after class observability. It needs the
-observability module, which this module doesn't otherwise depend on. The alert
-reads the metrics `openvas::metrics_file` writes on the scanner, so set that
+observability module, which this module doesn't otherwise depend on. The alerts
+read the metrics `openvas::metrics_file` writes on the scanner, so set that
 there, in the directory its node_exporter reads textfiles from.
 
 #### Examples
@@ -376,7 +392,7 @@ The following parameters are available in the `openvas::pobs_plugin` class:
 
 Data type: `Enum['present', 'absent']`
 
-`absent` removes the plugin and its alert.
+`absent` removes the plugin and its alerts.
 
 Default value: `'present'`
 

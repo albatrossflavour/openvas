@@ -19,10 +19,18 @@
 # started is stuck, such as one whose result gvmd failed to store, which gvmd
 # then leaves Running for good. A stuck task isn't busy: idle lets the update
 # timers run, since it would otherwise block them until someone notices, and
-# check and apply go ahead, with apply stopping it first. A new-hosts task
-# cleared that way is left Stopped rather than started again, because it would
-# most likely stall the same way. Every mode prints the node_exporter metrics
-# as lines starting "metric: " for the wrapper to write.
+# check and apply go ahead, with apply stopping it first. A task cleared that
+# way is left Stopped rather than started again, because it would most likely
+# stall the same way. Every mode prints the node_exporter metrics as lines
+# starting "metric: " for the wrapper to write.
+#
+# Lost runs: gvmd leaves a task Stopped or Interrupted when it loses the scanner
+# mid-scan, and nothing runs it again before its next scheduled time. With
+# retry on in the state, apply starts a managed task again when its last run
+# ended that way inside MAX_SECONDS and the run before it finished. So a run
+# cleared as stuck stays stopped, and so does a task that has now failed twice
+# running. gvmd records a run stopped by hand the same way, so that one is
+# started again too.
 # plan prints what apply would do even while a scan runs, changes nothing,
 # and always exits 0. It's for a human, not for Puppet.
 #
@@ -71,8 +79,7 @@ from datetime import datetime, timezone
 from xml.sax.saxutils import escape, quoteattr
 
 NEW_HOSTS = " new hosts"
-# Not Stopped: that is a run someone, or the stuck-scan clearing below, ended on purpose.
-RESTART = {"New", "Interrupted"}
+ENDED_EARLY = {"Stopped", "Interrupted"}
 BUSY = {"Requested", "Queued", "Running", "Stop Requested", "Delete Requested", "Processing"}
 
 
@@ -186,6 +193,27 @@ def stop_stuck(tid, name):
         call(f"<stop_task task_id={quoteattr(tid)}/>")
     except RuntimeError as exc:
         raise RestartGvmd(f"stop_task failed for {name} ({exc})") from exc
+
+
+def lost_run(task, max_duration):
+    """The task's last run ended early inside the limit, and the run before it, if any, finished."""
+    if text(task, "status") not in ENDED_EARLY:
+        return False
+    start = when(text(task, "current_report/report/timestamp"))
+    if start is None:
+        return False
+    # gvmd stamps no end on some interrupted runs, and those are judged by how long ago they started.
+    end = when(text(task, "current_report/report/scan_end")) or datetime.now(UTC)
+    if (end - start).total_seconds() > max_duration:
+        return False
+    newest = quoteattr(f"task_id={task.get('id')} sort-reverse=date rows=2")
+    reports = call(f'<get_reports report_filter={newest} details="0"/>').findall("report")
+    return len(reports) < 2 or text(reports[1], "report/scan_run_status") == "Done"
+
+
+def start_again(task):
+    start = f"<start_task task_id={quoteattr(task.get('id'))}/>"
+    return (f"start task {text(task, 'name')} again (its last run ended {text(task, 'status')})", lambda: call(start))
 
 
 def superseded(one_off, family):
@@ -368,6 +396,7 @@ def main(mode, state_path, max_duration=DEFAULT_MAX_DURATION):
     if not family_tasks:
         previous = None
     enabled = bool(state.get("new_host_scan"))
+    retry = bool(state.get("retry"))
     keep_one_offs = set()
     starts = []
     for k in state["tasks"]:
@@ -383,9 +412,11 @@ def main(mode, state_path, max_duration=DEFAULT_MAX_DURATION):
                 keep_one_offs.add(name)
                 ids["target"][name] = target_of(one_off)
                 # One that never got going, such as a start that failed, starts now.
-                if not last_end(one_off) and text(one_off, "status") in RESTART:
+                if not last_end(one_off) and text(one_off, "status") == "New":
                     starts.append((f"start task {name}",
                                    lambda tid=one_off.get("id"): call(f"<start_task task_id={quoteattr(tid)}/>")))
+                elif retry and lost_run(one_off, max_duration):
+                    starts.append(start_again(one_off))
             continue
         # Hosts a standing one-off already covers stay in it, so its next report
         # still has them. One that has been superseded goes first, with its
@@ -447,6 +478,8 @@ def main(mode, state_path, max_duration=DEFAULT_MAX_DURATION):
             plan.append((f"create task {k['name']}", create))
             continue
         tid = found.get("id")
+        if retry and lost_run(found, max_duration):
+            starts.append(start_again(found))
         current_prefs = {text(p, "scanner_name"): text(p, "value") for p in found.findall("preferences/preference")}
         target_now = found.find("target").get("id") if found.find("target") is not None else ""
         schedule_now = found.find("schedule").get("id") if found.find("schedule") is not None else ""

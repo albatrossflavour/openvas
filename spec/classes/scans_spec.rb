@@ -59,6 +59,10 @@ describe 'openvas' do
           is_expected.to contain_exec('greenbone-admin-password').with('logoutput' => true, 'timeout' => 900)
         end
 
+        it 'starts no lost scan again' do
+          expect(state['retry']).to be(false)
+        end
+
         it 'has no schedules and no purge, no min_hosts, and no new-host scans' do
           expect(state['new_host_scan']).to be(false)
           expect(state['schedules']).to eq([])
@@ -258,6 +262,16 @@ describe 'openvas' do
           let(:params) { super().merge('scan_new_hosts' => false) }
 
           it { expect(state['new_host_scan']).to be(false) }
+        end
+
+        it 'starts a lost scan again' do
+          expect(state['retry']).to be(true)
+        end
+
+        context 'with scan_retry off' do
+          let(:params) { super().merge('scan_retry' => false) }
+
+          it { expect(state['retry']).to be(false) }
         end
       end
 

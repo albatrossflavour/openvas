@@ -243,6 +243,7 @@ class openvas::scans {
       'targets'       => $targets,
       'tasks'         => $tasks,
       'new_host_scan' => $openvas::scan_schedule_enabled and $openvas::scan_new_hosts,
+      'retry'         => $openvas::scan_schedule_enabled and $openvas::scan_retry,
     }
 
     # gvmd only knows the address it scanned and that address's reverse DNS name,

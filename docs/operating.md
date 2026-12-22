@@ -25,7 +25,7 @@ A task still busy `openvas::scan_max_duration` seconds (12 hours by default) aft
 - `greenbone-reconcile idle` prints `stuck: <task> ...` and doesn't count it, so the updates run unless another scan really is running
 - `check` and `plan` print the same line, and `would stop stuck task <task>`
 - The next agent run stops it. If gvmd refuses to stop it, which is what a task in this state usually gets, the wrapper restarts the gvmd container, waits for gvmd to answer, and applies again. If it's still stuck after that, the agent run fails rather than restarting gvmd again
-- A `new hosts` task cleared this way is left Stopped, because starting it again would most likely stall the same way. The family's next weekly scan covers its hosts, and it's deleted after that as usual. A family task that was stuck runs again at its next scheduled time
+- A task cleared this way is left Stopped, because starting it again would most likely stall the same way. A family task runs again at its next scheduled time. That scan also covers the hosts of a `new hosts` task, which is deleted after it as usual
 
 To clear one by hand, stop it in the web UI, or with GMP's `stop_task`. If that fails with `Internal error stopping task`:
 
@@ -35,7 +35,24 @@ sudo docker compose restart gvmd
 sudo docker compose logs gvmd --since 72h | grep 'invalid input syntax for type real'
 ```
 
-### Metrics and an alert
+## A scan that lost its scanner
+
+gvmd leaves a task Stopped or Interrupted when it loses the scanner mid-scan, and doesn't run it again until its next scheduled time. It happened here when the kernel killed the scanner for memory three minutes into a weekly scan. The task went to Stopped, and its hosts kept the previous week's findings until someone started it by hand.
+
+With the schedule on, the next agent run starts a task like that again:
+
+- It's only started again once. If the run before the lost one didn't finish either, the task is left alone
+- A run that ended more than `openvas::scan_max_duration` after it started was stopped as stuck, and isn't started again
+- Like every other change, it waits while any scan is running
+- `greenbone-reconcile plan` prints `would start task <task> again (its last run ended Stopped)`
+
+gvmd records a scan stopped by hand the same way, so the agent run starts that one again too. If you stop it again it stays stopped. To turn the retry off:
+
+```yaml
+openvas::scan_retry: false
+```
+
+## Metrics and alerts
 
 Set `openvas::metrics_file` to a path in node_exporter's textfile directory, and every reconciler run (each agent run, and each update timer's check) writes:
 
@@ -49,13 +66,17 @@ Set `openvas::metrics_file` to a path in node_exporter's textfile directory, and
 openvas::metrics_file: /var/lib/node_exporter_textfile/greenbone.prom
 ```
 
-The module ships one alert on these, `GreenboneScanStuck`, as a Puppet Observability plugin. It fires once a task has been running past the limit for 45 minutes, which is longer than the agent's default 30 minute interval, because the metrics still show a stuck task until the run after the one that cleared it. The agent run normally clears a stuck task, so if this fires, either the agent isn't running or gvmd still refused to stop the task after a restart. Declare `openvas::pobs_plugin` on the PE primary, after `class { 'observability': }`, whose settings it reads:
+The module ships two alerts on these as a Puppet Observability plugin. `GreenboneScanStuck` fires once a task has been running past the limit for 45 minutes, which is longer than the agent's default 30 minute interval, because the metrics still show a stuck task until the run after the one that cleared it. The agent run normally clears a stuck task, so if this fires, either the agent isn't running or gvmd still refused to stop the task after a restart.
+
+`GreenboneScanUnfinished` fires once a task's last run has been Stopped or Interrupted for 45 minutes. By then the agent run has had its one go at starting it again, so the task stays that way until someone starts it or its schedule comes round.
+
+Declare `openvas::pobs_plugin` on the PE primary, after `class { 'observability': }`, whose settings it reads:
 
 ```puppet
 include openvas::pobs_plugin
 ```
 
-Without Puppet Observability, use the rule in `files/pobs/rules.yaml` in your own Prometheus. The alert's text uses an `alias` label for the scanner's name, so add one in your scrape config or the name is blank.
+Without Puppet Observability, use the rules in `files/pobs/rules.yaml` in your own Prometheus. The alerts' text uses an `alias` label for the scanner's name, so add one in your scrape config or the name is blank.
 
 ## Capping the scanner's memory
 
@@ -69,7 +90,7 @@ openvas::scanner_memory_limit: "6g"
 
 Scans run inside the same container. A fresh one sits under 1GB between scans and was at about 1.2GB while scanning three Windows hosts, so 6g is well clear of a scan on a node that size.
 
-At the limit the kernel kills only the scanner container, and Docker restarts it at its fresh size. The node stays up and the scanner comes back without anyone touching it, but the interrupted task still waits for its next scheduled run.
+At the limit the kernel kills only the scanner container, and Docker restarts it at its fresh size. The node stays up and the scanner comes back without anyone touching it, and the next agent run starts the interrupted task again (see [A scan that lost its scanner](#a-scan-that-lost-its-scanner)).
 
 Setting or changing the limit recreates the container on the next agent run, which interrupts a running scan, so do it when none is running.
 

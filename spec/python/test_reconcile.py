@@ -17,9 +17,10 @@ MARKER = "managed-by=puppet"
 class FakeGvmd:
     """Answers GMP from canned lists and records every write."""
 
-    def __init__(self, config=True, tasks="", schedules="", fail=None, targets=""):
+    def __init__(self, config=True, tasks="", schedules="", fail=None, targets="", reports=""):
         self.config = config
         self.tasks = tasks
+        self.reports = reports
         self.targets = targets
         self.schedules = schedules
         self.fail = fail
@@ -31,6 +32,7 @@ class FakeGvmd:
             return '<r status="500" status_text="broken"/>'
         reads = {
             "get_tasks": self.tasks,
+            "get_reports": self.reports,
             "get_targets": self.targets,
             "get_schedules": self.schedules,
             "get_scanners": '<scanner id="s1"><name>OpenVAS Default</name></scanner>',
@@ -567,6 +569,100 @@ def test_a_stuck_task_puppet_did_not_make_is_left_alone(tmp_path):
     code, out = run("check", path, gvmd)
     assert code == 0, out
     assert "stuck: hand made" in out
+
+
+# Lost runs: one that ended early inside the limit is started again, once.
+
+def lost(tmp_path, status="Stopped", ran=0.1, ended=True, before=("Done",), retry=True, one_off=False):
+    """A state file, and a gvmd whose task's last run ended early after `ran` hours.
+
+    before is the status of each run before that one, newest first, and one_off puts the lost run on a
+    new-hosts task rather than the family's.
+    """
+    members = {"a.example.com": "192.0.2.1", "b.example.com": "192.0.2.2"}
+    end = f"<scan_end>{ago(1)}</scan_end>" if ended else ""
+    current = (f"<status>{status}</status><current_report><report id='r9'><timestamp>{ago(1 + ran)}</timestamp>"
+               f"{end}</report></current_report>")
+    if one_off:
+        gvmd = settled(tmp_path, members, one_off=(["b.example.com"], "", "2026-10-25T10:00:00Z"), status="Lost")
+        gvmd.tasks = gvmd.tasks.replace("<status>Lost</status>", current)
+    else:
+        gvmd = settled(tmp_path, members)
+        gvmd.tasks = gvmd.tasks.replace("<status>Done</status>", current)
+    gvmd.reports = "".join(f'<report id="r{n}"><report id="r{n}"><scan_run_status>{s}</scan_run_status></report></report>'
+                           for n, s in enumerate((status, *before)))
+    path = new_host_state(tmp_path, members)
+    doc = json.loads(Path(path).read_text())
+    doc["retry"] = retry
+    Path(path).write_text(json.dumps(doc))
+    return path, gvmd
+
+
+@pytest.mark.parametrize("status", ["Stopped", "Interrupted"])
+def test_a_weekly_scan_that_lost_its_scanner_is_started_again(tmp_path, status):
+    path, gvmd = lost(tmp_path, status=status)
+    code, out = run("check", path, gvmd)
+    assert code == 3, out
+    assert f"would start task Puppet: Debian again (its last run ended {status})" in out
+
+    code, out = run("apply", path, gvmd)
+    assert code == 0, out
+    assert gvmd.writes == ['<start_task task_id="t1"/>']
+
+
+def test_a_first_run_that_was_lost_is_started_again(tmp_path):
+    path, gvmd = lost(tmp_path, before=())
+    run("apply", path, gvmd)
+    assert gvmd.writes == ['<start_task task_id="t1"/>']
+
+
+def test_an_interrupted_run_with_no_end_time_is_timed_to_now(tmp_path):
+    path, gvmd = lost(tmp_path, status="Interrupted", ended=False)
+    run("apply", path, gvmd)
+    assert gvmd.writes == ['<start_task task_id="t1"/>']
+    path, gvmd = lost(tmp_path, status="Interrupted", ended=False, ran=13)
+    assert run("check", path, gvmd)[0] == 0
+
+
+@pytest.mark.parametrize("before", [("Stopped", "Done"), ("Interrupted",)])
+def test_a_second_lost_run_in_a_row_is_left_alone(tmp_path, before):
+    path, gvmd = lost(tmp_path, before=before)
+    code, out = run("check", path, gvmd)
+    assert code == 0, out
+
+
+def test_a_weekly_scan_cleared_as_stuck_is_not_started_again(tmp_path):
+    path, gvmd = lost(tmp_path, ran=13)
+    code, out = run("check", path, gvmd)
+    assert code == 0, out
+
+
+def test_the_limit_on_a_lost_run_comes_from_the_command_line(tmp_path):
+    path, gvmd = lost(tmp_path, ran=2)
+    assert run("check", path, gvmd, "3600")[0] == 0
+
+
+def test_retry_off_starts_nothing_again(tmp_path):
+    path, gvmd = lost(tmp_path, retry=False)
+    assert run("check", path, gvmd)[0] == 0
+    path, gvmd = lost(tmp_path, retry=False, one_off=True)
+    assert run("check", path, gvmd)[0] == 0
+
+
+def test_a_one_off_that_lost_its_scanner_is_started_again(tmp_path):
+    path, gvmd = lost(tmp_path, one_off=True)
+    code, out = run("apply", path, gvmd)
+    assert code == 0, out
+    assert gvmd.writes == ['<start_task task_id="t2"/>']
+
+
+def test_a_lost_run_waits_while_another_scan_runs(tmp_path):
+    path, gvmd = lost(tmp_path)
+    gvmd.tasks += running("Puppet: RedHat", 1, tid="t8")
+    code, out = run("apply", path, gvmd)
+    assert code == 0
+    assert "deferred" in out
+    assert gvmd.writes == []
 
 
 @pytest.mark.parametrize("extra", [["soon"], ["0"], ["1", "2"]])

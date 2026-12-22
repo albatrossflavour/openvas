@@ -76,3 +76,80 @@ scans:
 
         If the agent stops, the metrics file can keep its last values, so a task that has since finished still shows
         here. An agent run rewrites it.
+
+  # The agent run starts a lost scan again, and the metrics it wrote before that read as ended until the next run, so
+  # `for` is longer than the agent's 30 minutes.
+  GreenboneScanUnfinished:
+    expr: greenbone_task_running{status=~"Stopped|Interrupted"}
+    for: 45m
+    labels:
+      severity: warning
+      tier: platform
+    annotations:
+      summary: 'Greenbone task {{ $labels.task }} on {{ $labels.alias }} ended without finishing'
+      description: >-
+        **What is wrong**
+
+        The last run of the gvmd task `{{ $labels.task }}` on `{{ $labels.alias }}` ended as `{{ $labels.status }}`
+        without finishing, and nothing has started it again in 45 minutes. gvmd, the Greenbone manager, leaves a task
+        like that when it loses the scanner mid-scan, when someone stops the scan, or when the Puppet agent run stops
+        it for running past `openvas::scan_max_duration`. The agent run starts a lost scan again once
+        (`openvas::scan_retry`), so by now that second run has failed too, the scan was stopped as stuck, or the retry
+        is off.
+
+        **Risk**
+
+        The task's hosts have no report from this run, so anything reading the reports keeps the findings from the run
+        before, and they still look current. gvmd doesn't run the task again until its next scheduled time.
+
+        **Severity and why**
+
+        Warning, because the earlier reports are still there and only this run's results are missing.
+
+        **When to act**
+
+        Working hours. Left alone, the findings are a week older by the time the next scheduled scan replaces them.
+
+        **What to do**
+
+        1. Cause: the kernel killed the scanner for memory. Check: on `{{ $labels.alias }}`, `sudo journalctl -t kernel
+        --since '7 days ago' | grep 'Killed process'` names `ospd-openvas` at the time the task stopped. Then run `sudo
+        docker compose -f /opt/greenbone-community-container/compose.yaml logs gvmd --since 24h | grep -c 'failed to
+        get VTs'`, using the directory in `openvas::install_dir` if that is set. A count in the hundreds means gvmd
+        can't load the scanner's checks, and on gvmd 26.46.0 we saw the scanner's memory keep growing for as long as
+        that went on. Fix: `sudo systemctl start greenbone-image-update.service` pulls the current images, and the
+        count stops rising once gvmd's log has `Updating VTs in database ... done`. If the count was 0, the scanner
+        most likely needs more memory than it's allowed, so raise `openvas::scanner_memory_limit` or give the node
+        more.
+
+        2. Cause: the agent run stopped the scan as stuck. Check: in the Greenbone web UI on `{{ $labels.alias }}`, the
+        task's last report ran for longer than `openvas::scan_max_duration` (43200 seconds, 12 hours, by default). Fix:
+        find out why it stalled before running it again, because it will most likely stall the same way. The reason
+        should be in `sudo docker compose -f /opt/greenbone-community-container/compose.yaml logs gvmd --since 72h`. A
+        line with `invalid input syntax for type real` means it will probably stick again until a feed update brings
+        the check gvmd is missing.
+
+        3. Cause: someone stopped the scan. Check: ask, because gvmd doesn't record who stopped a scan. With
+        `openvas::scan_retry` on, the agent run has already started it again once, so it was stopped twice. Fix: none.
+
+        4. Whatever the cause: start the task from the Tasks page of the web UI. If it's left for its next scheduled
+        time, this alert stays until then. Once the task is running, the next `sudo puppet agent -t` rewrites the
+        metrics and the alert clears.
+
+        **Finding the rest**
+
+        `sudo /usr/local/sbin/greenbone-reconcile plan` on the node prints what the next agent run would do, and
+        changes nothing. `would start task {{ $labels.task }} again` means the retry hasn't happened yet. The scanner's
+        own log for a lost scan is `sudo docker compose -f /opt/greenbone-community-container/compose.yaml logs
+        ospd-openvas --since 72h`.
+
+        **Escalate**
+
+        If the kernel kills the scanner again on current images, with no `failed to get VTs` lines in gvmd's log, hand
+        whoever runs the scanner the `Killed process` lines and the output of `sudo docker stats --no-stream`.
+
+        **Known noise**
+
+        A `new hosts` task stopped as stuck stays Stopped until its family's next weekly scan replaces it, so it shows
+        here for up to a week. If the agent stops, the metrics file can keep its last values, so a task that has since
+        run still shows here. An agent run rewrites it.

@@ -83,11 +83,20 @@
 #   other change, it waits while a scan is running and starts on the first run
 #   after it finishes. The task is deleted, with its report, once the family's
 #   own task has a newer report. Ignored while `scan_schedule_enabled` is false.
+# @param scan_retry
+#   Start a scan again when its run ended without finishing. gvmd leaves a task
+#   Stopped or Interrupted when it loses the scanner mid-scan, and nothing runs
+#   it again until its next scheduled time, which for a weekly scan is a week
+#   away. The next agent run starts it again. It only does that once. If the
+#   run before that didn't finish either, the task is left alone, and so is one
+#   stopped for running past `scan_max_duration`. gvmd records a scan stopped by
+#   hand the same way, so that one is started again too, and it stays stopped
+#   if it's stopped again. Ignored while `scan_schedule_enabled` is false.
 # @param scan_max_duration
 #   Seconds after which a scan still running counts as stuck. A stuck task no
 #   longer holds back the feed and image updates, or anything else that waits
 #   on `greenbone-reconcile idle`, the next agent run stops it (restarting gvmd
-#   if gvmd refuses), and a new-hosts task cleared this way isn't started again. The longest family scan on the estate this was
+#   if gvmd refuses), and a task cleared this way isn't started again. The longest family scan on the estate this was
 #   written for takes under an hour, so the default of 12 hours leaves plenty of
 #   room. Raise it if a whole family's scan takes longer than that.
 # @param metrics_file
@@ -141,6 +150,7 @@ class openvas (
   Boolean                        $scan_purge             = false,
   Boolean                        $scan_schedule_enabled  = false,
   Boolean                        $scan_new_hosts         = true,
+  Boolean                        $scan_retry             = true,
   Integer[1]                     $scan_max_duration      = 43200,
   Optional[Pattern[/\A\/[\w.\/-]+\z/]] $metrics_file  = undef,
   Array[String[1]]               $scan_exclude           = [],
