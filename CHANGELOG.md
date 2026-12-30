@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `openvas::scan_extra_targets` scans named groups of devices PuppetDB doesn't know, such as switches and storage, weekly and without a login. The observer user can't see them, so Soundwave doesn't push them into PE. See [Scanning devices Puppet doesn't manage](https://github.com/albatrossflavour/openvas/blob/main/docs/configuration.md#scanning-devices-puppet-doesnt-manage)
 - The feed and image updates hold gvmd's feed lock while the feed containers copy. gvmd starts loading as soon as the new timestamp lands, and without the lock it could read a half-copied feed, abort the CVE load, and record that feed as done, so it wasn't tried again
 
 ## 0.6.0

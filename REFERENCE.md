@@ -73,6 +73,7 @@ The following parameters are available in the `openvas` class:
 * [`scan_max_duration`](#-openvas--scan_max_duration)
 * [`metrics_file`](#-openvas--metrics_file)
 * [`scan_exclude`](#-openvas--scan_exclude)
+* [`scan_extra_targets`](#-openvas--scan_extra_targets)
 * [`scan_schedule_starts`](#-openvas--scan_schedule_starts)
 * [`scan_default_start`](#-openvas--scan_default_start)
 * [`scan_max_hosts`](#-openvas--scan_max_hosts)
@@ -300,6 +301,27 @@ Data type: `Array[String[1]]`
 Certnames to leave out of the scan scope.
 
 Default value: `[]`
+
+##### <a name="-openvas--scan_extra_targets"></a>`scan_extra_targets`
+
+Data type:
+
+```puppet
+Hash[Pattern[/\A[\w][\w .-]*\z/], Struct[{
+    hosts               => Hash[Pattern[/\A[\w.-]+\z/], Stdlib::IP::Address::V4::Nosubnet, 1],
+    Optional[start]     => Pattern[/\A\d{8}T\d{6}Z\z/],
+    Optional[max_hosts] => Integer[1],
+  }]]
+```
+
+Named groups of devices PuppetDB doesn't know, such as switches and storage,
+each scanned weekly without a login. `hosts` maps a name to its IPv4
+address, `start` is the first run (UTC, iCalendar DTSTART,
+`scan_default_start` if unset), and `max_hosts` caps how many are scanned
+at once (2 if unset). The observer user can't see these scans, so nothing
+reading reports as that user takes the devices for Puppet nodes.
+
+Default value: `{}`
 
 ##### <a name="-openvas--scan_schedule_starts"></a>`scan_schedule_starts`
 

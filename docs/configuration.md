@@ -39,6 +39,28 @@ To keep to the schedule alone:
 openvas::scan_new_hosts: false
 ```
 
+## Scanning devices Puppet doesn't manage
+
+`openvas::scan_extra_targets` adds named groups of devices that aren't in PuppetDB, such as switches, storage, and hypervisors:
+
+```yaml
+openvas::scan_extra_targets:
+  Network gear:
+    start: '20260911T160000Z'
+    max_hosts: 2
+    hosts:
+      core-switch: 192.0.2.2
+      nas: 192.0.2.22
+```
+
+Each group is a target and task called `Extra: <name>`, scanned weekly from `start` when the schedule is on, and a device you add is scanned on the next agent run. `start` falls back to `openvas::scan_default_start`, and `max_hosts` to 2.
+
+There's no login, so Greenbone only sees what the device shows the network, and many findings are guesses from a version number. Findings with a quality of detection of 70% or more are the ones to read first. The port list is TCP only, so SNMP and other UDP services aren't checked.
+
+The scan tries default passwords. That can lock accounts, and a device that blocks addresses after failed logins, as a Synology NAS can, may block the scanner for good. List only devices that are always on, because one that's off is still scanned port by port.
+
+The observer user can't see these scans, so Soundwave doesn't push the devices into PE. Read them in the web UI as `admin`.
+
 ## Feed updates
 
 The feed ships as data container images. Every day at 05:53, node time, `greenbone-feed-update.timer` pulls them and recreates the data containers, which copy the new data in. A run is skipped while a scan is going, and a run missed while the node was off isn't caught up at boot, because recopying the feed under a scanner that's still starting interrupts it.

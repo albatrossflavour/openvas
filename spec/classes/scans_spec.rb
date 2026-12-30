@@ -193,6 +193,52 @@ describe 'openvas' do
         end
       end
 
+      context 'with extra targets' do
+        let(:extra) do
+          { 'Network gear' => { 'hosts' => { 'switch' => '198.51.100.2', 'nas' => '198.51.100.1' }, 'start' => '20260911T160000Z' },
+            'Printers'     => { 'hosts' => { 'printer' => '198.51.100.9' }, 'max_hosts' => 1 } }
+        end
+        let(:params) do
+          { 'scan_schedule_enabled' => true, 'scan_extra_targets' => extra, 'scan_ssh_private_key' => sensitive('KEY'),
+            'scan_observer_user' => 'reader', 'scan_observer_password' => sensitive('RO') }
+        end
+        let(:by_name) { ->(kind, name) { state[kind].find { |x| x['name'] == name } } }
+
+        it { is_expected.to compile.with_all_deps }
+
+        it 'scans each group without a login, named so a new device is noticed' do
+          expect(by_name.call('targets', 'Extra: Network gear')).to include(
+            'hosts' => ['198.51.100.1', '198.51.100.2'], 'members' => { 'nas' => '198.51.100.1', 'switch' => '198.51.100.2' },
+            'ssh_credential' => nil, 'smb_credential' => nil
+          )
+        end
+
+        it 'hides them from the observer, who still sees the Puppet nodes' do
+          expect(by_name.call('tasks', 'Extra: Network gear')['observers']).to eq([])
+          expect(by_name.call('tasks', 'Puppet: Debian')['observers']).to eq(['reader'])
+        end
+
+        it 'gives each group its own weekly start and host limit' do
+          expect(by_name.call('tasks', 'Extra: Network gear')).to include('schedule' => 'Extra: weekly Network gear', 'max_hosts' => 2)
+          expect(by_name.call('tasks', 'Extra: Printers')['max_hosts']).to eq(1)
+          expect(by_name.call('schedules', 'Extra: weekly Network gear')['icalendar']).to match(%r{^DTSTART:20260911T160000Z$})
+          expect(by_name.call('schedules', 'Extra: weekly Network gear')['icalendar']).to match(%r{^UID:puppet-greenbone-extra-network-gear$})
+          expect(by_name.call('schedules', 'Extra: weekly Printers')['icalendar']).to match(%r{^DTSTART:20260912T220000Z$})
+        end
+
+        it 'keeps them out of the host map' do
+          is_expected.to contain_file("#{dir}/scan-hosts.json").without_content(%r{198\.51\.100})
+        end
+      end
+
+      { 'a subnet' => { 'lan' => '198.51.100.0/24' }, 'a name with a space' => { 'my nas' => '198.51.100.1' }, 'no hosts' => {} }.each do |desc, hosts|
+        context "with extra targets holding #{desc}" do
+          let(:params) { { 'scan_extra_targets' => { 'Bad' => { 'hosts' => hosts } } } }
+
+          it { is_expected.to compile.and_raise_error(%r{scan_extra_targets}) }
+        end
+      end
+
       context 'with only the Windows start moved in Hiera' do
         let(:hiera_config) { 'spec/fixtures/hiera_schedule/hiera.yaml' }
 

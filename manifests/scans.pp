@@ -134,14 +134,30 @@ class openvas::scans {
 
     # Puppet reads `{` at the start of a lambda body as a block, not a hash, so
     # each entry is assigned and then returned.
-    $all_schedules = $families.keys.sort.map |$family| {
-      $start = pick($openvas::scan_schedule_starts[$family], $openvas::scan_default_start)
+    $family_starts = $families.keys.sort.map |$family| {
+      $row = {
+        'name'  => "Puppet: weekly ${labels[$family]}",
+        'uid'   => "puppet-greenbone-${family.downcase}",
+        'start' => pick($openvas::scan_schedule_starts[$family], $openvas::scan_default_start),
+      }
+      $row
+    }
+    $extras = $openvas::scan_extra_targets
+    $extra_starts = $extras.keys.sort.map |$label| {
+      $row = {
+        'name'  => "Extra: weekly ${label}",
+        'uid'   => "puppet-greenbone-extra-${label.downcase.regsubst(' ', '-', 'G')}",
+        'start' => pick($extras[$label]['start'], $openvas::scan_default_start),
+      }
+      $row
+    }
+    $all_schedules = ($family_starts + $extra_starts).map |$row| {
       $ical = [
         'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//puppet//greenbone//EN', 'BEGIN:VEVENT',
-        "DTSTART:${start}", 'DURATION:PT0S', 'RRULE:FREQ=WEEKLY', "UID:puppet-greenbone-${family.downcase}",
+        "DTSTART:${row['start']}", 'DURATION:PT0S', 'RRULE:FREQ=WEEKLY', "UID:${row['uid']}",
         'DTSTAMP:20260915T000000Z', 'END:VEVENT', 'END:VCALENDAR',
       ].join("\n")
-      $schedule = { 'name' => "Puppet: weekly ${labels[$family]}", 'timezone' => 'UTC', 'icalendar' => $ical }
+      $schedule = { 'name' => $row['name'], 'timezone' => 'UTC', 'icalendar' => $ical }
       $schedule
     }
     $schedules = $openvas::scan_schedule_enabled ? {
@@ -231,6 +247,33 @@ class openvas::scans {
       $task
     }
 
+    # Devices PuppetDB doesn't know. The names go in as members, which is what has a newly added one scanned
+    # straight away. No observers, or a reader like Soundwave would report them as Puppet nodes.
+    $extra_targets = $extras.keys.sort.map |$label| {
+      $hosts = $extras[$label]['hosts']
+      $target = {
+        'name'           => "Extra: ${label}",
+        'hosts'          => $hosts.values.unique.sort,
+        'members'        => Hash($hosts.keys.sort.map |$name| { [$name, $hosts[$name]] }),
+        'alive_test'     => 'Consider Alive',
+        'ssh_credential' => undef,
+        'ssh_port'       => 22,
+        'smb_credential' => undef,
+      }
+      $target
+    }
+    $extra_tasks = $extras.keys.sort.map |$label| {
+      $task = {
+        'name'       => "Extra: ${label}",
+        'target'     => "Extra: ${label}",
+        'schedule'   => if $openvas::scan_schedule_enabled { "Extra: weekly ${label}" } else { undef },
+        'max_hosts'  => pick($extras[$label]['max_hosts'], 2),
+        'max_checks' => $openvas::scan_max_checks,
+        'observers'  => [],
+      }
+      $task
+    }
+
     $state = {
       'marker'        => 'managed-by=puppet',
       'purge'         => $openvas::scan_purge,
@@ -240,8 +283,8 @@ class openvas::scans {
       'credentials'   => $ssh_credentials + $smb_credentials,
       'users'         => $users,
       'schedules'     => $schedules,
-      'targets'       => $targets,
-      'tasks'         => $tasks,
+      'targets'       => $targets + $extra_targets,
+      'tasks'         => $tasks + $extra_tasks,
       'new_host_scan' => $openvas::scan_schedule_enabled and $openvas::scan_new_hosts,
       'retry'         => $openvas::scan_schedule_enabled and $openvas::scan_retry,
     }

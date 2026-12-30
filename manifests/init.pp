@@ -108,6 +108,13 @@
 #   ends up in a shell script.
 # @param scan_exclude
 #   Certnames to leave out of the scan scope.
+# @param scan_extra_targets
+#   Named groups of devices PuppetDB doesn't know, such as switches and storage,
+#   each scanned weekly without a login. `hosts` maps a name to its IPv4
+#   address, `start` is the first run (UTC, iCalendar DTSTART,
+#   `scan_default_start` if unset), and `max_hosts` caps how many are scanned
+#   at once (2 if unset). The observer user can't see these scans, so nothing
+#   reading reports as that user takes the devices for Puppet nodes.
 # @param scan_schedule_starts
 #   First run per OS family (UTC, iCalendar DTSTART), repeated weekly on that
 #   day and time. Defaults (in the module's data) are Saturday 16:00 UTC for
@@ -155,6 +162,11 @@ class openvas (
   Integer[1]                     $scan_max_duration      = 43200,
   Optional[Pattern[/\A\/[\w.\/-]+\z/]] $metrics_file  = undef,
   Array[String[1]]               $scan_exclude           = [],
+  Hash[Pattern[/\A[\w][\w .-]*\z/], Struct[{
+    hosts               => Hash[Pattern[/\A[\w.-]+\z/], Stdlib::IP::Address::V4::Nosubnet, 1],
+    Optional[start]     => Pattern[/\A\d{8}T\d{6}Z\z/],
+    Optional[max_hosts] => Integer[1],
+  }]]                            $scan_extra_targets     = {},
   Hash[String[1], String[1]]     $scan_schedule_starts   = {}, # from data/common.yaml
   String[1]                      $scan_default_start     = '20260912T220000Z',
   Integer[1]                     $scan_max_hosts         = 20,
