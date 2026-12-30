@@ -43,6 +43,8 @@ openvas::scan_new_hosts: false
 
 The feed ships as data container images. Every day at 05:53, node time, `greenbone-feed-update.timer` pulls them and recreates the data containers, which copy the new data in. A run is skipped while a scan is going, and a run missed while the node was off isn't caught up at boot, because recopying the feed under a scanner that's still starting interrupts it.
 
+The copy holds gvmd's own feed lock, so gvmd waits for a complete feed before it loads it. If gvmd is still loading the last one, the copy waits up to two hours for it and then fails the run.
+
 On a node that's off at 05:53, or always scanning then, the feed never updates. Move the run to a time the node is up and idle:
 
 ```yaml

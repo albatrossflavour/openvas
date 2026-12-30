@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The feed and image updates hold gvmd's feed lock while the feed containers copy. gvmd starts loading as soon as the new timestamp lands, and without the lock it could read a half-copied feed, abort the CVE load, and record that feed as done, so it wasn't tried again
+
 ## 0.6.0
 
 - With the schedule on, a node that joins the scan scope is scanned on the scanner's next agent run instead of waiting for its family's weekly run, through a `Puppet: <family> new hosts` task over only the new nodes. It waits while any scan is running, and is deleted once the family's own task has a newer report. `openvas::scan_new_hosts: false` turns it off

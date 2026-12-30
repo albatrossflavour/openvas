@@ -78,6 +78,11 @@ class openvas::service {
   # catching up at boot would recopy the VT volume under a scanner still starting.
   $feed_services = 'vulnerability-tests notus-data scap-data cert-bund-data dfn-cert-data data-objects report-formats'
 
+  # gvmd loads a new feed as soon as its timestamp lands, which is before the data does, so the copy holds
+  # the lock gvmd takes to load. Only the copy, because a new gvmd may need that lock to migrate its database.
+  $feed_lock = '/var/lib/docker/volumes/greenbone-community-edition_gvmd_data_vol/_data/feed-update.lock'
+  $feed_copy = "/usr/bin/flock -w 7200 ${feed_lock} /usr/bin/docker compose up -d --wait ${feed_services}"
+
   systemd::timer { 'greenbone-feed-update.timer':
     ensure          => present,
     service_unit    => 'greenbone-feed-update.service',
@@ -102,6 +107,7 @@ class openvas::service {
       WorkingDirectory=${install_dir}
       ExecCondition=/usr/local/sbin/greenbone-reconcile idle
       ExecStart=/usr/bin/docker compose pull --quiet ${feed_services}
+      ExecStart=${feed_copy}
       ExecStart=/usr/bin/docker compose up -d --remove-orphans
       ExecStartPost=/usr/bin/docker image prune -f
       | EOT
@@ -113,6 +119,8 @@ class openvas::service {
   # Puppet starts it. Both skip a run while a scan is going, because recreating
   # the scanner or the feed volumes under a live scan interrupts the report. The
   # prune drops the image each pull replaces.
+  # The feed copy may fail here (-), so a gvmd that never lets go of the lock
+  # still gets the image that fixes it.
   systemd::timer { 'greenbone-image-update.timer':
     ensure          => present,
     service_unit    => 'greenbone-image-update.service',
@@ -137,6 +145,7 @@ class openvas::service {
       WorkingDirectory=${install_dir}
       ExecCondition=/usr/local/sbin/greenbone-reconcile idle
       ExecStart=/usr/bin/docker compose pull --quiet
+      ExecStart=-${feed_copy}
       ExecStart=/usr/bin/docker compose up -d --remove-orphans
       ExecStartPost=/usr/bin/docker image prune -f
       | EOT

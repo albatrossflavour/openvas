@@ -46,6 +46,19 @@ describe 'openvas' do
         it { is_expected.to contain_systemd__timer('greenbone-image-update.timer').with_active(true) }
         it { is_expected.to contain_logrotate__rule('greenbone-openvas').with_copytruncate(true) }
 
+        # gvmd must not load a feed that's still copying, and a new gvmd may need
+        # the lock to migrate, so only the feed containers come up under it.
+        { 'greenbone-feed-update.timer' => '', 'greenbone-image-update.timer' => '-' }.each do |timer, may_fail|
+          it "copies the feed under gvmd's lock before bringing up the rest in #{timer}" do
+            starts = catalogue.resource('Systemd::Timer', timer)[:service_content].scan(%r{^ExecStart=(.*)$}).flatten
+            expect(starts.length).to eq(3)
+            expect(starts[0]).to start_with('/usr/bin/docker compose pull --quiet')
+            expect(starts[1]).to match(%r{\A#{may_fail}/usr/bin/flock -w \d+ \S+/greenbone-community-edition_gvmd_data_vol/_data/feed-update\.lock /usr/bin/docker compose up -d --wait [a-z -]*scap-data})
+            expect(starts[1].split).not_to include('gvmd')
+            expect(starts[2]).to eq('/usr/bin/docker compose up -d --remove-orphans')
+          end
+        end
+
         # The self-scan comes from this subnet, so it has to be fixed rather than
         # whatever Docker picks.
         it 'puts the compose network on a fixed subnet' do
